@@ -5,19 +5,19 @@ import { performAction } from '../ui/actions';
 import { formDialog, information } from '../ui/dialog';
 import { findLayer, containerOf, allLayers, insertLayerAt, layer, replaceDocument, type Layer, type PhotoDocument, cropDocument } from '../model/document';
 import { newPixelLayer, setLayerPixels } from '../model/pixel-layer';
-import { gridFromImage, readRGBA, readMask, writeRect, emptyGrid } from '../model/tiles';
+import { gridFromImage, readColor, readMask, writeRect, emptyGrid } from '../model/tiles';
 import { canvasRect, selectionGrid, selectionBounds, applySelection } from '../model/selection';
 import { serialize } from '../model/serialization';
 import { escapeXML } from '../model/assets';
 import { formatShortcut, isMac } from '../app/shortcuts';
 import { appIcon } from '../app/shell';
-import { compositeRGBA, hexRgb, layerRGBA, nextLayerName, pixelTarget, rasterizeLayer, commitTarget } from './pixels';
+import { compositeColor, compositeRGBA, documentColor, hexRgb, nextLayerName, paintRgb, pixelTarget, rasterizeLayer, commitTarget } from './pixels';
 import { assertEditable, selectedRoots, groupLayers, mergeVisibleStack, toggleClipping, arrangeLayers } from '../model/layers';
 import { hasMask } from '../model/masks';
 import { transformBounds } from '../model/transform';
 import { insertAboveSelection } from './layers/insert';
 import { makeBackground } from '../model/housekeeping';
-import type { RGBA8 } from '../imaging/types';
+import { pixelBuffer, putSample, sampleDepth, sampleMax, samplesAtDepth, type ColorPixels, type IRect, type RGBA8 } from '../imaging/types';
 import { rememberCopiedLayerText } from './type/text-attributes';
 import { layerLock, setFullLock } from '../model/locks';
 import { fillWithPattern } from './effects/commands';
@@ -30,7 +30,8 @@ function cmd(id: string, label: string, run: Command['run'], extra: Partial<Comm
 }
 // Internal clipboard keeps exact pixels and position; the system clipboard
 // receives a PNG copy for other applications.
-let clipboard: { image: RGBA8; x: number; y: number } | undefined;
+type ClipboardPixels = { image: RGBA8; native?: ColorPixels; x: number; y: number };
+let clipboard: ClipboardPixels | undefined;
 /** The internal clipboard (Paste Special, Purge). */
 export const internalClipboard = () => clipboard;
 // The system clipboard can change while the page is not focused (a copy in
@@ -60,7 +61,7 @@ export function sameClipboardImage(a: RGBA8, b: RGBA8) {
 }
 /** The image to paste: the copy made here, or the system clipboard's image
  * when that holds something else (copied elsewhere since). */
-export async function clipboardContent(): Promise<{ image: RGBA8; x: number; y: number; own: boolean } | undefined> {
+export async function clipboardContent(): Promise<(ClipboardPixels & { own: boolean }) | undefined> {
   const own = clipboard;
   if (own && (!leftPage || !systemHoldsOwn)) return { ...own, own: true };
   let system: RGBA8 | undefined;
@@ -548,20 +549,21 @@ async function layerVia(e: Editor, cut: boolean) {
     if (cut) return;
     return performAction(e, 'duplicate');
   }
-  const target = await pixelTarget(e, { allowMask: false, create: false });
+  const target = await pixelTarget(e, { allowMask: false, create: false, native: true });
   if (!target || target.kind !== 'pixels') return;
   const sel = selectionGrid(e.doc, e.assets.tiles)!;
   const b = selectionBounds(e.doc, sel)!;
-  const src = readRGBA(e.assets.tiles, target.grid, b);
+  const src = readColor(e.assets.tiles, target.grid, b);
   const cover = readMask(e.assets.tiles, sel, b).data;
-  const piece = new Uint8ClampedArray(src.data);
-  const rest = new Uint8ClampedArray(src.data);
+  const piece = src.data;
+  const rest = cut ? piece.slice() : undefined;
   for (let i = 0; i < cover.length; i++) {
-    piece[i * 4 + 3] = (src.data[i * 4 + 3] * cover[i]) / 255;
-    rest[i * 4 + 3] = (src.data[i * 4 + 3] * (255 - cover[i])) / 255;
+    const a = i * 4 + 3;
+    if (rest) putSample(rest, a, (piece[a] * (255 - cover[i])) / 255);
+    putSample(piece, a, (piece[a] * cover[i]) / 255);
   }
   const nl = newPixelLayer(cut ? `${l.name} cut` : `${l.name} copy`, e.doc, gridFromImage(e.assets.tiles, { width: b.width, height: b.height, data: piece }, b.x, b.y));
-  const remaining = cut ? writeRect(e.assets.tiles, target.grid, b.x, b.y, { width: b.width, height: b.height, data: rest }) : undefined;
+  const remaining = rest ? writeRect(e.assets.tiles, target.grid, b.x, b.y, { width: b.width, height: b.height, data: rest }) : undefined;
   const id = target.layer.id;
   // The selection has done its job: it goes away in the same step, and Reselect brings it back.
   e.session.lastSelection = sel;
@@ -582,9 +584,9 @@ async function copySelection(e: Editor, cut: boolean, merged: boolean) {
   const sel = selectionGrid(doc, e.assets.tiles);
   const b = sel ? selectionBounds(doc, sel) : canvasRect(doc);
   if (!b) return;
-  let src: RGBA8;
+  let src: ColorPixels;
   if (merged) {
-    const full = await compositeRGBA(e);
+    const full = await compositeColor(e);
     src = cropImage(full, b);
   } else {
     const l = e.layer;
@@ -594,16 +596,18 @@ async function copySelection(e: Editor, cut: boolean, merged: boolean) {
     }
     // A relight layer copies the relit image it shows.
     const relit = isRelightLayer(l) ? (await import('./relight/raster')).relightSnapshot(doc, l.id) : undefined;
-    src = l.kind === 'pixel' && l.pixels ? readRGBA(e.assets.tiles, l.pixels, b) : cropImage(relit ? await compositeRGBA(e, relit) : await layerRGBA(e, l), b);
+    src = l.kind === 'pixel' && l.pixels ? readColor(e.assets.tiles, l.pixels, b)
+      : cropImage(relit ? await compositeColor(e, relit) : documentColor(await e.renderer.layerPixels(l, doc, e.assets), doc), b);
   }
   if (sel) {
     const cover = readMask(e.assets.tiles, sel, b).data;
-    for (let i = 0; i < cover.length; i++) src.data[i * 4 + 3] = (src.data[i * 4 + 3] * cover[i]) / 255;
+    for (let i = 0; i < cover.length; i++) putSample(src.data, i * 4 + 3, (src.data[i * 4 + 3] * cover[i]) / 255);
   }
-  clipboard = { image: src, x: b.x, y: b.y };
+  const image = { ...src, data: samplesAtDepth(src.data, 8) };
+  clipboard = { image, native: src.data === image.data ? undefined : src, x: b.x, y: b.y };
   leftPage = false;
   systemHoldsOwn = false;
-  void writeSystemClipboard(src);
+  void writeSystemClipboard(image);
   if (cut) await clearSelection(e, 'Cut');
   else e.message(merged ? 'Copied merged pixels' : 'Copied');
 }
@@ -620,8 +624,10 @@ async function writeSystemClipboard(img: RGBA8) {
     /* The system clipboard is optional (permissions, unfocused page). */
   }
 }
-export function cropImage(img: RGBA8, r: { x: number; y: number; width: number; height: number }): RGBA8 {
-  const out = new Uint8ClampedArray(r.width * r.height * 4);
+export function cropImage(img: RGBA8, r: IRect): RGBA8;
+export function cropImage(img: ColorPixels, r: IRect): ColorPixels;
+export function cropImage(img: ColorPixels, r: IRect): ColorPixels {
+  const out = pixelBuffer(r.width * r.height * 4, sampleDepth(img.data));
   for (let y = 0; y < r.height; y++) {
     const sy = r.y + y;
     if (sy < 0 || sy >= img.height) continue;
@@ -642,8 +648,9 @@ async function paste(e: Editor, inPlace: boolean) {
   }
   if (!e.hasDocument) {
     const s = e.sessionForOpen();
-    const l = newPixelLayer('Layer 1', item.image, gridFromImage(s.assets.tiles, item.image));
-    s.history.reset({ ...s.doc, name: 'Untitled', width: item.image.width, height: item.image.height, layers: [l], selection: null });
+    const image = item.native ?? item.image;
+    const l = newPixelLayer('Layer 1', image, gridFromImage(s.assets.tiles, image));
+    s.history.reset({ ...s.doc, name: 'Untitled', width: image.width, height: image.height, bitsPerChannel: l.pixels?.depth, layers: [l], selection: null });
     s.hasDocument = true;
     e.selected = l.id;
     e.fit();
@@ -653,7 +660,9 @@ async function paste(e: Editor, inPlace: boolean) {
   const b = e.doc.selection;
   const x = inPlace ? item.x : b ? Math.round(b.x + (b.width - item.image.width) / 2) : Math.round((e.doc.width - item.image.width) / 2);
   const y = inPlace ? item.y : b ? Math.round(b.y + (b.height - item.image.height) / 2) : Math.round((e.doc.height - item.image.height) / 2);
-  const l = newPixelLayer(nextLayerName(e.doc), e.doc, gridFromImage(e.assets.tiles, item.image, x, y));
+  const image = item.native ?? item.image;
+  const data = samplesAtDepth(image.data, e.doc.bitsPerChannel ?? 8);
+  const l = newPixelLayer(nextLayerName(e.doc), e.doc, gridFromImage(e.assets.tiles, { ...image, data }, x, y));
   insertAboveSelection(e, l, 'Paste', (d) => applySelection(d, null));
 }
 async function clearSelection(e: Editor, label = 'Clear') {
@@ -662,14 +671,14 @@ async function clearSelection(e: Editor, label = 'Clear') {
     if (e.layer) await performAction(e, 'delete');
     return;
   }
-  const target = await pixelTarget(e, { create: false });
+  const target = await pixelTarget(e, { create: false, native: true });
   if (!target) return;
   const sel = selectionGrid(e.doc, e.assets.tiles)!;
   const b = selectionBounds(e.doc, sel)!;
   const cover = readMask(e.assets.tiles, sel, b).data;
   if (target.kind === 'pixels') {
-    const src = readRGBA(e.assets.tiles, target.grid, b);
-    for (let i = 0; i < cover.length; i++) src.data[i * 4 + 3] = (src.data[i * 4 + 3] * (255 - cover[i])) / 255;
+    const src = readColor(e.assets.tiles, target.grid, b);
+    for (let i = 0; i < cover.length; i++) putSample(src.data, i * 4 + 3, (src.data[i * 4 + 3] * (255 - cover[i])) / 255);
     commitTarget(e, target, writeRect(e.assets.tiles, target.grid, b.x, b.y, src), label);
   } else {
     const m = readMask(e.assets.tiles, target.grid, b);
@@ -693,7 +702,7 @@ async function fillDialog(e: Editor, arg?: unknown) {
   await fillWith(e, rgb, Number(v.opacity) / 100, v.preserve === 'yes');
 }
 export async function fillWith(e: Editor, rgb: [number, number, number], opacity: number, preserve: boolean) {
-  const target = await pixelTarget(e);
+  const target = await pixelTarget(e, { native: true });
   if (!target) return;
   const doc = e.doc;
   const sel = selectionGrid(doc, e.assets.tiles);
@@ -711,19 +720,23 @@ export async function fillWith(e: Editor, rgb: [number, number, number], opacity
     return;
   }
   const preserveAlpha = preserve || !!layerLock(doc.layers, target.layer.id, 'transparency');
-  const src = readRGBA(e.assets.tiles, target.grid, b);
-  const d = src.data;
+  const src = readColor(e.assets.tiles, target.grid, b);
+  const d = src.data, max = sampleMax(target.grid.depth);
+  const color = paintRgb(doc, rgb).map((v) => v * (max / 255));
   for (let i = 0; i < d.length / 4; i++) {
     const k = opacity * (cover ? cover[i] / 255 : 1);
     if (!k) continue;
-    const ba = d[i * 4 + 3] / 255;
+    const ba = d[i * 4 + 3] / max;
     if (preserveAlpha) {
-      for (let c = 0; c < 3; c++) d[i * 4 + c] += (rgb[c] - d[i * 4 + c]) * k;
+      for (let c = 0; c < 3; c++) {
+        const j = i * 4 + c;
+        putSample(d, j, d[j] + (color[c] - d[j]) * k);
+      }
       continue;
     }
     const oa = k + ba * (1 - k);
-    for (let c = 0; c < 3; c++) d[i * 4 + c] = oa ? (rgb[c] * k + d[i * 4 + c] * ba * (1 - k)) / oa : 0;
-    d[i * 4 + 3] = oa * 255;
+    for (let c = 0; c < 3; c++) putSample(d, i * 4 + c, oa ? (color[c] * k + d[i * 4 + c] * ba * (1 - k)) / oa : 0);
+    putSample(d, i * 4 + 3, oa * max);
   }
   commitTarget(e, target, writeRect(e.assets.tiles, target.grid, b.x, b.y, src), 'Fill');
 }
@@ -768,11 +781,11 @@ async function applyMask(e: Editor) {
   const maskGrid = cur.maskGrid ?? (await import('./pixels').then((m) => m.legacyMaskToGrid(e, cur)));
   if (!maskGrid || !cur.pixels?.bounds) return;
   const b = { ...cur.pixels.bounds, x: cur.pixels.bounds.x + cur.pixels.x, y: cur.pixels.bounds.y + cur.pixels.y };
-  const src = readRGBA(e.assets.tiles, cur.pixels, b);
+  const src = readColor(e.assets.tiles, cur.pixels, b);
   const m = readMask(e.assets.tiles, maskGrid, b).data;
   for (let i = 0; i < m.length; i++) {
     const v = cur.maskInverted ? 255 - m[i] : m[i];
-    if (!cur.maskDisabled) src.data[i * 4 + 3] = (src.data[i * 4 + 3] * v) / 255;
+    if (!cur.maskDisabled) putSample(src.data, i * 4 + 3, (src.data[i * 4 + 3] * v) / 255);
   }
   const grid = writeRect(e.assets.tiles, cur.pixels, b.x, b.y, src);
   e.command('Apply Layer Mask', (d) => {
@@ -860,7 +873,7 @@ async function mergeLayers(e: Editor, layers: Layer[], keepId: string, label: st
   const bottom = layers.find((l) => l.id === keepId)!;
   const blend = keepBlend && bottom.blend !== 'pass through' ? bottom.blend : 'normal';
   const temp = { ...doc, layers: layers.map((l, i) => ({ ...l, clipped: clippedOnto(l, i), ...(l === bottom && blend !== 'normal' ? { blend: 'normal' as const } : {}) })) };
-  const img = await compositeRGBA(e, temp);
+  const img = await compositeColor(e, temp);
   const grid = gridFromImage(e.assets.tiles, img);
   e.command(label, (d) => {
     const keep = findLayer(d.layers, keepId)!;
@@ -883,7 +896,7 @@ async function mergeLayers(e: Editor, layers: Layer[], keepId: string, label: st
   e.update();
 }
 async function mergeVisible(e: Editor, stamp: boolean) {
-  const img = await compositeRGBA(e);
+  const img = await compositeColor(e);
   const grid = gridFromImage(e.assets.tiles, img);
   const l = newPixelLayer(stamp ? 'Stamp' : 'Merged', e.doc, grid);
   if (stamp) {
@@ -897,12 +910,13 @@ async function mergeVisible(e: Editor, stamp: boolean) {
   e.update();
 }
 async function flatten(e: Editor) {
-  const img = await compositeRGBA(e);
+  const img = await compositeColor(e);
+  const max = sampleMax(e.doc.bitsPerChannel);
   // Flattening fills transparency with white, like a background layer.
   for (let i = 0; i < img.data.length; i += 4) {
-    const a = img.data[i + 3] / 255;
-    for (let c = 0; c < 3; c++) img.data[i + c] = img.data[i + c] * a + 255 * (1 - a);
-    img.data[i + 3] = 255;
+    const a = img.data[i + 3] / max;
+    for (let c = 0; c < 3; c++) putSample(img.data, i + c, img.data[i + c] * a + max * (1 - a));
+    img.data[i + 3] = max;
   }
   const l = newPixelLayer('Background', e.doc, gridFromImage(e.assets.tiles, img));
   makeBackground(l);

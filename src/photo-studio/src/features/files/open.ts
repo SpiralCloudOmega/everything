@@ -2,8 +2,9 @@ import type { Editor } from '../../editor';
 import { deserialize } from '../../model/serialization';
 import { escapeXML } from '../../model/assets';
 import { formDialog, information } from '../../ui/dialog';
-import { assertSize, layer, MAX_LAYERS, type Layer, type PhotoDocument } from '../../model/document';
+import { assertSize, MAX_LAYERS, type PhotoDocument } from '../../model/document';
 import { newPixelLayer } from '../../model/pixel-layer';
+import { validateRaster } from '../../model/raster';
 import { gridFromImage } from '../../model/tiles';
 import { encodeIccProfile } from '../../model/psd-resources';
 import { curveValue, readRgbProfile, srgbProfile } from '../../color/profile';
@@ -22,6 +23,7 @@ import {
 } from '../../imaging/codecs/jpeg-markers';
 import { listTiffTags } from '../../imaging/codecs/tiff';
 import { checkSize } from '../../imaging/codecs/bytes';
+import { documentLimits, documentScale } from '../../imaging/dimensions';
 import { heifImageSize } from '../../imaging/codecs/heif';
 import { decodePng16, rgba16To8 } from './png';
 import { decodeApng, isApng } from '../../imaging/codecs/apng';
@@ -113,10 +115,6 @@ function orient<T extends Uint16Array | Float32Array>(data: T, w: number, h: num
   for (let i = 0; i < map.length; i++) for (let c = 0; c < 4; c++) out[i * 4 + c] = data[map[i] * 4 + c];
   return out;
 }
-
-// Documents hold at most 8192 pixels per side and 24 megapixels; larger files
-// are refused from their headers rather than after decoding every pixel.
-const documentLimits = { maxSide: 8192, maxPixels: 24_000_000 };
 
 async function decodeWithCodecs(bytes: Uint8Array, _name: string, opts: DecodeOptions): Promise<DecodedFile> {
   const format = sniffImageFormat(bytes);
@@ -239,22 +237,14 @@ async function decodeTagged(bytes: Uint8Array, name: string, opts: DecodeOptions
   const keep = usableProfile(icc);
   let notice: string | undefined;
   if (icc && !keep) notice = 'The embedded color profile is not an RGB matrix profile; colors were converted to sRGB.';
-  if (png) {
-    let deep: ReturnType<typeof decodePng16> = null;
-    try {
-      deep = decodePng16(bytes);
-    } catch {
-      deep = null; // Let the browser report or recover from damage.
-    }
-    if (deep) {
-      // The browser turns 8-bit PNGs upright by their eXIf orientation; these
-      // samples are read here, so they are turned the same way.
-      const o = pngOrientation(bytes);
-      const image = applyOrientation({ width: deep.width, height: deep.height, data: rgba16To8(deep.data16) }, o);
-      const data = orient(deep.data16, deep.width, deep.height, o);
-      // Unconverted samples: tag the document only when the profile is usable.
-      return { image, deep: { data, depth: 16 }, icc: keep ? icc : undefined, dpi, notice: icc && !keep ? 'The embedded color profile is not an RGB matrix profile and was not applied.' : undefined };
-    }
+  // A 16-bit IHDR must never fall back to the browser's byte decoder.
+  if (png && bytes[24] === 16) {
+    const deep = decodePng16(bytes);
+    if (!deep) throw new Error('Could not read the 16-bit PNG samples.');
+    const o = pngOrientation(bytes);
+    const image = applyOrientation({ width: deep.width, height: deep.height, data: rgba16To8(deep.data16) }, o);
+    const data = orient(deep.data16, deep.width, deep.height, o);
+    return { image, deep: { data, depth: 16 }, icc: keep ? icc : undefined, dpi, notice: icc && !keep ? 'The embedded color profile is not an RGB matrix profile and was not applied.' : undefined };
   }
   checkBrowserImage(bytes);
   const blob = new Blob([bytes.slice()], { type: png ? 'image/png' : 'image/jpeg' });
@@ -335,8 +325,7 @@ export async function checkBrowserFile(blob: Blob) {
 export async function decodeBrowserImage(blob: Blob, raw = false): Promise<RGBA8> {
   const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: raw ? 'none' : 'default', imageOrientation: 'from-image' });
   try {
-    if (bitmap.width > 8192 || bitmap.height > 8192 || bitmap.width * bitmap.height > 24_000_000)
-      throw new Error('This image exceeds the 24 megapixel or 8192 pixel limit.');
+    assertSize(bitmap.width, bitmap.height);
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
     const c = canvas.getContext('2d', { willReadFrequently: true })!;
     c.drawImage(bitmap, 0, 0);
@@ -535,17 +524,13 @@ export async function openFile(e: Editor, blob: Blob, name: string, place = fals
   const width = Math.max(image.width, ...(decoded.layers ?? []).map((l) => l.image.width));
   const height = Math.max(image.height, ...(decoded.layers ?? []).map((l) => l.image.height));
   assertSize(width, height);
-  let base: Layer;
   const doc: PhotoDocument = { ...s.doc, name: title, width, height, layers: [], selection: null };
+  const pixels = { width: image.width, height: image.height, data: decoded.deep?.data ?? image.data };
   if (decoded.deep) {
-    // High-depth sources open as an embedded raster in a 16/32-bit document,
-    // as layered PSD imports do; painting rasterizes it on first edit.
-    base = layer('image', 'Background', image.width, image.height);
-    base.asset = await s.assets.addRaster({ width: image.width, height: image.height, data: decoded.deep.data as Uint16Array<ArrayBuffer> });
-    base.assetColorSpace = 'document';
+    validateRaster({ ...pixels, data: decoded.deep.data });
     doc.bitsPerChannel = decoded.deep.depth;
-  } else base = newPixelLayer('Background', doc, gridFromImage(s.assets.tiles, image));
-  doc.layers.push(base);
+  }
+  doc.layers.push(newPixelLayer('Background', doc, gridFromImage(s.assets.tiles, pixels)));
   for (const extra of decoded.layers ?? []) doc.layers.push(newPixelLayer(extra.name, doc, gridFromImage(s.assets.tiles, extra.image)));
   if (decoded.animation) {
     if (decoded.layers?.length) doc.layers[0].name = 'Frame 1';
@@ -602,7 +587,7 @@ async function rasterizeSvg(blob: Blob): Promise<RGBA8> {
     // their proportions.
     const nw = img.naturalWidth || 1024,
       nh = img.naturalHeight || 1024;
-    const k = Math.min(1, documentLimits.maxSide / nw, documentLimits.maxSide / nh, Math.sqrt(documentLimits.maxPixels / (nw * nh)));
+    const k = Math.min(1, documentScale(nw, nh));
     const w = Math.max(1, Math.floor(nw * k)),
       h = Math.max(1, Math.floor(nh * k));
     const canvas = new OffscreenCanvas(w, h);

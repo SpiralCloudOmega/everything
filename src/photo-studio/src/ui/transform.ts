@@ -7,7 +7,7 @@ import { syncTransformFields } from '../features/panels/layer-properties';
 import { snapMove, smartGuidesSvg, snapOptions, type MoveGuides } from '../features/view-extras';
 import { expandLinked, followLinkedMasks } from '../model/links';
 import { setLayerPixels } from '../model/pixel-layer';
-import { hexRgb } from '../features/pixels';
+import { hexRgb, paintRgb } from '../features/pixels';
 import { hideReadout, lengthText, showReadout } from '../features/preferences/readouts';
 import {
   findLayer,
@@ -326,7 +326,7 @@ export class FreeTransform {
       e.message('Unlock the layer before moving its pixels.');
       return;
     }
-    const float = liftSelection(e.doc, e.assets.tiles, l, { preserveAlpha: !!l.background || layerLock(e.doc.layers, l.id, 'transparency'), background: hexRgb(e.background) });
+    const float = liftSelection(e.doc, e.assets.tiles, l, { preserveAlpha: !!l.background || layerLock(e.doc.layers, l.id, 'transparency'), background: paintRgb(e.doc, hexRgb(e.background)) });
     if (!float) {
       e.message('The selected area is empty. Select some of the layer’s pixels to move them.');
       return;

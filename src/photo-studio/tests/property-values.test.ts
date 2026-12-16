@@ -11,7 +11,8 @@ import {
   plannedCanvasSize,
   unitFromText,
 } from '../src/features/panels/property-values';
-import { TileStore, readRGBA, writeRect, emptyGrid } from '../src/model/tiles';
+import { TileStore, readColor, readRGBA, writeRect, emptyGrid } from '../src/model/tiles';
+import { newDocument } from '../src/model/document';
 import { solidGrid, uniformColor } from '../src/features/panels/document-properties';
 
 const px = { unit: 'px' as const, ppi: 72, base: 400 };
@@ -122,6 +123,20 @@ describe('size planning', () => {
 });
 
 describe('background fill helpers', () => {
+  it('edits the bottom corner of a 48 MP native background without copying the entire layer', () => {
+    const store = new TileStore();
+    const doc = newDocument(8000, 6000);
+    doc.bitsPerChannel = 16;
+    const grid = solidGrid(store, doc.width, doc.height, '#ffffff', doc);
+    const corner = { x: 7999, y: 5999, width: 1, height: 1 };
+    const color = new Uint16Array([65534, 65535, 65535, 65535]);
+    const edited = writeRect(store, grid, corner.x, corner.y, { ...corner, data: color });
+    expect(readColor(store, edited, corner).data).toEqual(color);
+    expect(readColor(store, grid, corner).data[0]).toBe(65535);
+    expect(uniformColor(store, edited, doc.width, doc.height, doc)).toBeNull();
+    expect(store.bytes).toBeLessThan(4 * 1024 * 1024);
+  });
+
   it('fills a canvas-sized grid with one color and detects it', () => {
     const store = new TileStore();
     const grid = solidGrid(store, 300, 520, '#336699');

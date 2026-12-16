@@ -26,6 +26,7 @@ export {
   type SpatialGeometry,
 } from './spatial';
 export {
+  adjustNative,
   applyAdjustment,
   applyCompiled,
   compileAdjustment,

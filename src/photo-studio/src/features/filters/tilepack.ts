@@ -3,7 +3,7 @@
 // thread) and receives finished tiles with their content bounds, so storing a
 // 12 MP result costs a few map insertions instead of a long main-thread task.
 import type { IRect, Mask8, RGBA8 } from '../../imaging/types';
-import { TILE, computeBounds, tileKey, unionRect, type TileGrid, type TileStore } from '../../model/tiles';
+import { TILE, byteToolMessage, computeBounds, tileKey, unionRect, type TileGrid, type TileStore } from '../../model/tiles';
 
 export type GridPayload = { channels: 1 | 4; x: number; y: number; fill: number; tiles: Record<string, Uint8ClampedArray> };
 export type TileResult = {
@@ -27,6 +27,7 @@ function tileRange(grid: { x: number; y: number }, rect: IRect) {
 /** The tiles of `grid` that intersect `rect` (shared, not copied: posting
  * them to a worker clones them). */
 export function gridPayload(store: TileStore, grid: TileGrid, rect: IRect): GridPayload {
+  if (grid.depth) throw new Error(byteToolMessage);
   const tiles: Record<string, Uint8ClampedArray> = {};
   if (rect.width > 0 && rect.height > 0) {
     const { tx0, ty0, tx1, ty1 } = tileRange(grid, rect);

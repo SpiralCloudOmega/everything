@@ -179,9 +179,9 @@ describe('Generate Image and Upscale helpers', async () => {
     expect(qualityFor('@cf/black-forest-labs/flux-1-schnell', 'high')).toBeUndefined();
   });
   it('states honest size limits for upscaling', () => {
-    expect(upscaleSize(4000, 3000, 200)).toEqual({ width: 8000, height: 6000, fits: false });
-    expect(maxPercent(4000, 3000)).toBe(141);
-    expect(upscaleSize(4000, 3000, 141).fits).toBe(true);
+    expect(upscaleSize(4000, 3000, 200)).toEqual({ width: 8000, height: 6000, fits: true });
+    expect(maxPercent(4000, 3000)).toBe(200);
+    expect(upscaleSize(4000, 3000, 201).fits).toBe(false);
     expect(maxPercent(8192, 100)).toBe(100);
   });
 });

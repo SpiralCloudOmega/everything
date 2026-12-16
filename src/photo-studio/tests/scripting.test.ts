@@ -118,8 +118,8 @@ describe('scripting API host', () => {
   it('names the requested size and the real limits when a new document is too large', async () => {
     const e = mockEditor();
     const host = new ScriptHost(e as unknown as Editor, ui(), 'Test');
-    await expect(host.call('documents.create', [{ width: 100000, height: 50 }])).rejects.toThrow('A 100000 × 50 px document is too large: documents can be up to 8192 px wide or high and up to 24 megapixels.');
-    await expect(host.call('documents.create', [{ width: 6000, height: 6000 }])).rejects.toThrow('A 6000 × 6000 px document is too large');
+    await expect(host.call('documents.create', [{ width: 100000, height: 50 }])).rejects.toThrow('A 100000 × 50 px document is too large: documents can be up to 8192 pixels per side and 48 megapixels.');
+    await expect(host.call('documents.create', [{ width: 7000, height: 7000 }])).rejects.toThrow('A 7000 × 7000 px document is too large');
     host.finish();
   });
 
@@ -248,7 +248,7 @@ describe('scripting API host', () => {
     await expect(host.call('layers.create', [id, { kind: 'pixel', opacity: 'high' }])).rejects.toThrow('opacity must be a finite number');
     await expect(host.call('layers.set', [id, 'missing', {}])).rejects.toThrow('no longer exists');
     // A filled area is limited like a read, before anything is allocated (30000 × 30000 was 3.6 GB).
-    await expect(host.call('layers.create', [id, { fill: '#ff0000', rect: { x: 0, y: 0, width: 6000, height: 6000 } }])).rejects.toThrow('at most 24 megapixels');
+    await expect(host.call('layers.create', [id, { fill: '#ff0000', rect: { x: 0, y: 0, width: 7000, height: 7000 } }])).rejects.toThrow('at most 48 megapixels');
     expect(e.doc.layers).toHaveLength(1);
     await expect(host.call('documents.get', ['nope'])).rejects.toThrow('no longer open');
     await expect(host.call('layers.set', [id, e.doc.layers[0].id, { blendMode: 'sparkle' }])).rejects.toThrow('Unknown blend mode');

@@ -3,7 +3,7 @@
 import type { Editor } from '../../editor';
 import type { Layer, PhotoDocument } from '../../model/document';
 import { layerRGBA } from '../pixels';
-import type { IRect, RGBA8 } from '../../imaging/types';
+import type { ColorPixels, IRect, Mask8, RGBA8 } from '../../imaging/types';
 import { applyMat3, transformImage, type Mat3 } from '../../imaging/filters/warp';
 import { meshWarp, type MeshGrid } from '../../imaging/filters/mesh';
 import type { Interp } from '../../imaging/filters/sampling';
@@ -23,7 +23,9 @@ export type RenderOptions = {
 /** Render `src`, which covers the document rectangle `rect`, onto `quad` (or
  * through `mesh`, in document coordinates). The result rect is in scaled
  * document coordinates; undefined when nothing remains. */
-export function renderFrame(src: RGBA8, rect: IRect, quad: Quad, mesh: MeshGrid | undefined, opts: RenderOptions = {}): { image: RGBA8; rect: IRect } | undefined {
+export function renderFrame(src: RGBA8, rect: IRect, quad: Quad, mesh: MeshGrid | undefined, opts?: RenderOptions): { image: RGBA8; rect: IRect } | undefined;
+export function renderFrame(src: ColorPixels, rect: IRect, quad: Quad, mesh: MeshGrid | undefined, opts?: RenderOptions): { image: ColorPixels; rect: IRect } | undefined;
+export function renderFrame(src: ColorPixels, rect: IRect, quad: Quad, mesh: MeshGrid | undefined, opts: RenderOptions = {}): { image: ColorPixels; rect: IRect } | undefined {
   const scale = opts.scale ?? 1,
     method = opts.method ?? 'bicubic';
   const S = scaleM(scale, scale);
@@ -78,7 +80,7 @@ const TURNS: [number, number, number, number, number][] = [
 ];
 /** Integer translations, quarter turns and mirror images at unit scale are
  * pixel rearrangements; returns undefined for anything that needs resampling. */
-export function exactPlacement(src: RGBA8, H: Mat3): { image: RGBA8; rect: IRect } | undefined {
+export function exactPlacement<T extends ColorPixels | Mask8>(src: T, H: Mat3): { image: T; rect: IRect } | undefined {
   const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
   if (!near(H[6], 0) || !near(H[7], 0) || !near(H[8], 1)) return;
   const [a, b, , d, e] = H;

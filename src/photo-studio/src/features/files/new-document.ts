@@ -7,7 +7,6 @@ import { svg } from '../../app/icons';
 import { escapeXML } from '../../model/assets';
 import { newDocument, type PhotoDocument } from '../../model/document';
 import { newPixelLayer } from '../../model/pixel-layer';
-import { gridFromImage } from '../../model/tiles';
 import { makeBackground } from '../../model/housekeeping';
 import { createArtboard } from '../../model/artboard';
 import {
@@ -27,7 +26,7 @@ import {
   type NewUnit,
 } from '../../model/document-presets';
 import { builtinAspects } from '../view-modes';
-import { hexRgb } from '../pixels';
+import { solidGrid } from '../pixels';
 import { formDialog } from '../../ui/dialog';
 import { emitAppEvent } from '../../app/app-events';
 import { loadError } from '../../app/lazy';
@@ -59,7 +58,7 @@ const validSaved = (v: unknown): Saved | undefined => {
 export const recentSpecs = () => readList(RECENT_KEY, validSpec);
 const savedPresets = () => readList(SAVED_KEY, validSaved);
 function rememberSpec(spec: DocSpec) {
-  const key = (s: DocSpec) => `${s.width}|${s.height}|${s.unit}|${s.ppi}|${s.ppiUnit}|${s.mode}|${s.background}|${s.artboards}`;
+  const key = (s: DocSpec) => `${s.width}|${s.height}|${s.unit}|${s.ppi}|${s.ppiUnit}|${s.mode}|${s.depth}|${s.background}|${s.artboards}`;
   const list = [spec, ...recentSpecs().filter((s) => key(s) !== key(spec))].slice(0, 12);
   writeList(RECENT_KEY, list);
 }
@@ -76,6 +75,11 @@ export async function createDocument(e: Editor, spec: DocSpec) {
   if (size.error) throw new Error(size.error);
   const { width, height } = size;
   const doc: PhotoDocument = newDocument(width, height, spec.name.trim() || 'Untitled');
+  if (spec.depth !== 8) doc.bitsPerChannel = spec.depth;
+  if (spec.profile !== 'working') {
+    if (spec.profile === 'untagged') doc.iccUntaggedProfile = true;
+    else doc.iccProfile = (await import('../color/profiles')).profileBase64(spec.profile);
+  }
   const ppi = spec.ppiUnit === 'ppcm' ? spec.ppi * 2.54 : spec.ppi;
   if (Math.abs(ppi - 72) > 1e-6 || spec.ppiUnit === 'ppcm') {
     const unit = spec.ppiUnit === 'ppcm' ? 'PPCM' : 'PPI';
@@ -87,18 +91,16 @@ export async function createDocument(e: Editor, spec: DocSpec) {
   await e.renderer?.settle();
   s.history.reset(doc);
   const fill =
-    spec.background === 'transparent' ? null : hexRgb(spec.background === 'white' ? '#ffffff' : spec.background === 'black' ? '#000000' : spec.background === 'background' ? e.background : spec.color);
+    spec.background === 'transparent' ? null : spec.background === 'white' ? '#ffffff' : spec.background === 'black' ? '#000000' : spec.background === 'background' ? e.background : spec.color;
   if (spec.artboards) {
     // One artboard covering the canvas; its background is the chosen contents.
     const content = newPixelLayer('Layer 1', doc);
-    const a = createArtboard(doc, { x: 0, y: 0, width, height }, fill ? { background: 'custom', color: `#${fill.map((v) => v.toString(16).padStart(2, '0')).join('')}` } : { background: 'transparent' }, 'Artboard 1');
+    const a = createArtboard(doc, { x: 0, y: 0, width, height }, fill ? { background: 'custom', color: fill } : { background: 'transparent' }, 'Artboard 1');
     a.children = [content];
     s.history.reset({ ...doc, layers: [a] });
     e.selected = content.id;
   } else if (fill) {
-    const data = new Uint8ClampedArray(width * height * 4);
-    for (let i = 0; i < data.length; i += 4) data.set([fill[0], fill[1], fill[2], 255], i);
-    const bg = newPixelLayer('Background', doc, gridFromImage(s.assets.tiles, { width, height, data }));
+    const bg = newPixelLayer('Background', doc, solidGrid(s.assets.tiles, width, height, fill, doc));
     makeBackground(bg);
     s.history.reset({ ...doc, layers: [bg] });
     e.selected = bg.id;
@@ -109,24 +111,12 @@ export async function createDocument(e: Editor, spec: DocSpec) {
   }
   s.hasDocument = true;
   s.saved = undefined;
-  // Color profile and mode are applied to the new state, which then becomes
-  // the start of the document's history.
-  if (spec.profile !== 'working' || spec.mode !== 'rgb') {
-    const settled = s.doc;
-    if (spec.profile !== 'working') {
-      const { profileBase64 } = await import('../color/profiles');
-      const d = structuredClone(settled);
-      if (spec.profile === 'untagged') d.iccUntaggedProfile = true;
-      else d.iccProfile = profileBase64(spec.profile);
-      s.history.reset(d);
-    }
-    if (spec.mode !== 'rgb') {
-      e.fit();
-      e.update();
-      const { convertToMode } = await import('../color/lazy');
-      await convertToMode(e, spec.mode);
-      s.history.reset(e.doc);
-    }
+  if (spec.mode !== 'rgb') {
+    e.fit();
+    e.update();
+    const { convertToMode } = await import('../color/lazy');
+    await convertToMode(e, spec.mode);
+    s.history.reset(e.doc);
   }
   rememberSpec(spec);
   e.fit();
@@ -152,7 +142,7 @@ export function newDocumentWindow(e: Editor): Promise<boolean> {
 <div class="newdoc-pair"><label><span>Height</span><input name="height" type="number" min="0.001" step="any"></label><div class="newdoc-orient"><span>Orientation</span><div class="segmented" role="group" aria-label="Orientation"><button type="button" data-orient="portrait" title="Portrait" aria-label="Portrait">${svg('smartphone', 15)}</button><button type="button" data-orient="landscape" title="Landscape" aria-label="Landscape"><span class="rot">${svg('smartphone', 15)}</span></button></div></div></div>
 <label class="newdoc-check"><input type="checkbox" name="artboards"><span>Artboards</span></label>
 <div class="newdoc-pair"><label><span>Resolution</span><input name="ppi" type="number" min="1" max="10000" step="any" aria-label="Resolution"></label><label><span>&nbsp;</span><select name="ppiUnit" aria-label="Resolution units"><option value="ppi">Pixels/Inch</option><option value="ppcm">Pixels/Centimeter</option></select></label></div>
-<div class="newdoc-pair"><label><span>Color mode</span><select name="mode" aria-label="Color mode"><option value="rgb">RGB Color</option><option value="cmyk">CMYK Color</option><option value="grayscale">Grayscale</option><option value="lab">Lab Color</option></select></label><label><span>Depth</span><select name="depth" aria-label="Bit depth" title="New documents are 8 bits per channel; open a 16 or 32-bit file to edit at high depth"><option value="8">8 bit</option></select></label></div>
+<div class="newdoc-pair"><label><span>Color mode</span><select name="mode" aria-label="Color mode"><option value="rgb">RGB Color</option><option value="cmyk">CMYK Color</option><option value="grayscale">Grayscale</option><option value="lab">Lab Color</option></select></label><label><span>Depth</span><select name="depth" aria-label="Bit depth"><option value="8">8 bit</option><option value="16">16 bit</option><option value="32">32 bit (float)</option></select></label></div>
 <div class="newdoc-pair"><label><span>Background contents</span><select name="background" aria-label="Background contents"><option value="white">White</option><option value="black">Black</option><option value="background">Background Color</option><option value="transparent">Transparent</option><option value="custom">Custom…</option></select></label><label class="newdoc-color"><span>Color</span><input type="color" name="color" aria-label="Custom background color" title="Choose a custom background color"></label></div>
 <details class="newdoc-advanced"><summary>Advanced options</summary>
 <label><span>Color profile</span><select name="profile" aria-label="Color profile"><option value="working">Working space</option></select></label>
@@ -174,7 +164,7 @@ export function newDocumentWindow(e: Editor): Promise<boolean> {
       const s = colorSettings();
       const opts: [string, string][] =
         spec.mode === 'rgb'
-          ? [['working', `Working RGB: ${profileName(s.rgb)}`], ['untagged', 'Don’t color manage'], ...profileChoices('RGB')]
+          ? [['working', `Working RGB: ${spec.depth === 32 ? 'Linear sRGB' : profileName(s.rgb)}`], ['untagged', 'Don’t color manage'], ...profileChoices('RGB')]
           : [['working', `Working ${spec.mode === 'cmyk' ? `CMYK: ${profileName(s.cmyk)}` : spec.mode === 'grayscale' ? `Gray: ${profileName(s.gray)}` : 'Lab'}`]];
       sel.innerHTML = opts.map(([v, l]) => `<option value="${escapeXML(v)}">${escapeXML(l)}</option>`).join('');
       sel.value = opts.some(([v]) => v === spec.profile) ? spec.profile : 'working';
@@ -182,7 +172,7 @@ export function newDocumentWindow(e: Editor): Promise<boolean> {
     };
     fill();
     form.addEventListener('change', (ev) => {
-      if ((ev.target as HTMLElement).getAttribute('name') === 'mode') fill();
+      if (['mode', 'depth'].includes((ev.target as HTMLSelectElement).name)) fill();
     });
   }).catch((error) => {
     // Offline: the document is created in the working space; say why the
@@ -227,6 +217,7 @@ export function newDocumentWindow(e: Editor): Promise<boolean> {
     field<HTMLInputElement>('ppi').value = fmt(spec.ppi);
     field<HTMLSelectElement>('ppiUnit').value = spec.ppiUnit;
     field<HTMLSelectElement>('mode').value = spec.mode;
+    field<HTMLSelectElement>('depth').value = String(spec.depth);
     field<HTMLSelectElement>('background').value = spec.background;
     field<HTMLInputElement>('color').value = spec.color;
     field<HTMLInputElement>('artboards').checked = spec.artboards;
@@ -246,7 +237,7 @@ export function newDocumentWindow(e: Editor): Promise<boolean> {
     if (spec.background !== 'custom' && document.activeElement !== color) color.value = backgroundHex(spec.background, spec.color);
     d.querySelectorAll<HTMLElement>('[data-orient]').forEach((b) => b.setAttribute('aria-pressed', String((b.dataset.orient === 'landscape') === spec.width >= spec.height)));
     const size = specPixels(spec, prefs);
-    d.querySelector('.newdoc-summary')!.textContent = size.error ? '' : `${size.width} × ${size.height} pixels · ${bytesLabel(documentBytes(size.width, size.height, spec.mode))}`;
+    d.querySelector('.newdoc-summary')!.textContent = size.error ? '' : `${size.width} × ${size.height} pixels · ${bytesLabel(documentBytes(size.width, size.height, spec.mode, spec.depth))}`;
     d.querySelector('.newdoc-error')!.textContent = size.error ?? '';
     d.querySelector<HTMLButtonElement>('[data-create]')!.disabled = !!size.error;
   }
@@ -262,6 +253,7 @@ export function newDocumentWindow(e: Editor): Promise<boolean> {
       ppi: num('ppi'),
       ppiUnit: field<HTMLSelectElement>('ppiUnit').value === 'ppcm' ? 'ppcm' : 'ppi',
       mode: field<HTMLSelectElement>('mode').value as DocSpec['mode'],
+      depth: num('depth') as DocSpec['depth'],
       background: field<HTMLSelectElement>('background').value as DocSpec['background'],
       color: field<HTMLInputElement>('color').value,
       artboards: field<HTMLInputElement>('artboards').checked,
