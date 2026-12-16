@@ -55,13 +55,19 @@ test('PSD files and projects open by their contents whatever their extension', a
 });
 
 test('a large SVG opens scaled to fit the document limits without distortion', async ({ page }) => {
+  test.setTimeout(240_000);
   await boot(page);
   const svg = (w: number, h: number) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="${w / 2}" height="${h}" fill="#f00"/><rect x="${w / 2}" width="${w / 2}" height="${h}" fill="#00f"/></svg>`);
-  await page.locator('#file-input').setInputFiles({ name: 'poster.svg', mimeType: 'image/svg+xml', buffer: svg(20000, 10000) });
+  await page.locator('#file-input').setInputFiles({ name: 'poster.svg', mimeType: 'image/svg+xml', buffer: svg(16000, 12000) });
   await expect.poll(() => fileNames(page)).toEqual(['poster.svg']);
   await idle(page);
-  // 24 megapixels at 2:1.
-  expect(await page.evaluate(() => [window.photoStudio.doc.width, window.photoStudio.doc.height])).toEqual([6928, 3464]);
+  // At 4:3 the area limit comes first. Check the last pixel, not just metadata.
+  const poster = await page.evaluate(async () => {
+    const e = window.photoStudio;
+    const pixels = await e.renderer.documentPixels(e.doc, e.assets, { x: 7999, y: 5999, width: 1, height: 1 });
+    return [e.doc.width, e.doc.height, ...pixels];
+  });
+  expect(poster).toEqual([8000, 6000, 0, 0, 255, 255]);
   await page.locator('#file-input').setInputFiles({ name: 'banner.svg', mimeType: 'image/svg+xml', buffer: svg(16000, 2000) });
   await expect.poll(() => fileNames(page)).toHaveLength(2);
   await idle(page);

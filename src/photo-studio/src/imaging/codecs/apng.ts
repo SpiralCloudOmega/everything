@@ -7,6 +7,7 @@ import { deflate, inflate } from 'pako';
 import { inflateLimited } from './inflate';
 import { checkCancelled, rgba8, type Progress, type RGBA8 } from '../types';
 import { CodecError, frameBudgetBytes, rethrowAsCodecError } from './bytes';
+import { fitsDocument } from '../dimensions';
 import { buildPng, readPngChunks, type NewChunk } from './png-chunks';
 
 export type ApngEncodeFrame = { rgba: RGBA8; delayMs: number };
@@ -263,7 +264,7 @@ function decodeApngImpl(bytes: Uint8Array, maxFrames: number, maxBytes: number):
   const depth = ihdr[8],
     colorType = ihdr[9];
   if (depth !== 8 || ihdr[12] !== 0 || ![0, 2, 3, 4, 6].includes(colorType)) throw new CodecError('Only 8-bit, non-interlaced animated PNGs are supported.');
-  if (!width || !height || width * height > 24_000_000) throw new CodecError('Unsupported APNG dimensions.');
+  if (!fitsDocument(width, height)) throw new CodecError('Unsupported APNG dimensions.');
   const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[colorType]!;
   const plte = chunks.find((c) => c.type === 'PLTE')?.data;
   const trns = chunks.find((c) => c.type === 'tRNS')?.data;

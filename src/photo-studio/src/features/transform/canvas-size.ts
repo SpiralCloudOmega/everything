@@ -3,9 +3,10 @@
 import type { Editor } from '../../editor';
 import { assertSize, cropDocument, type Layer, type PhotoDocument } from '../../model/document';
 import { setLayerPixels } from '../../model/pixel-layer';
-import { gridDocBounds, readRGBA, writeRect, type TileGrid, type TileStore } from '../../model/tiles';
-import type { IRect } from '../../imaging/types';
-import { hexRgb } from '../pixels';
+import { gridDocBounds, readColor, writeRect, type TileGrid, type TileStore } from '../../model/tiles';
+import { putSample, sampleMax, type IRect } from '../../imaging/types';
+import { fitsDocument, sizeLimit } from '../../imaging/dimensions';
+import { hexRgb, paintRgb } from '../pixels';
 import { anchorOffset, formatBytes, fromPixels, imageBytes, toPixels, type LengthUnit } from './math';
 import { docPpi, fmt, openDialog, unitOptions } from './dialog';
 import { noteDialogCancelled, paramsOf, recordStep } from '../action-settings';
@@ -41,15 +42,14 @@ export function backgroundLayer(doc: PhotoDocument): Layer | undefined {
 /** Paint `rgb` behind existing pixels in each strip (off-canvas content stays on top). */
 export function fillBehind(store: TileStore, grid: TileGrid, strips: IRect[], rgb: [number, number, number]): TileGrid {
   let g = grid;
+  const max = sampleMax(grid.depth), scale = max / 255;
   for (const r of strips) {
-    const img = readRGBA(store, g, r);
+    const img = readColor(store, g, r);
     const d = img.data;
     for (let i = 0; i < d.length; i += 4) {
-      const a = d[i + 3] / 255;
-      d[i] = d[i] * a + rgb[0] * (1 - a);
-      d[i + 1] = d[i + 1] * a + rgb[1] * (1 - a);
-      d[i + 2] = d[i + 2] * a + rgb[2] * (1 - a);
-      d[i + 3] = 255;
+      const a = d[i + 3] / max;
+      for (let c = 0; c < 3; c++) putSample(d, i + c, d[i + c] * a + rgb[c] * scale * (1 - a));
+      d[i + 3] = max;
     }
     g = writeRect(store, g, r.x, r.y, img);
   }
@@ -58,7 +58,7 @@ export function fillBehind(store: TileStore, grid: TileGrid, strips: IRect[], rg
 export function resizeCanvas(e: Editor, nw: number, nh: number, dx: number, dy: number, rgb: [number, number, number] | null, label = 'Canvas Size') {
   const doc = e.doc;
   const bg = rgb ? backgroundLayer(doc) : undefined;
-  const filled = bg ? fillBehind(e.assets.tiles, bg.pixels!, extensionStrips(doc.width, doc.height, nw, nh, dx, dy), rgb!) : undefined;
+  const filled = bg ? fillBehind(e.assets.tiles, bg.pixels!, extensionStrips(doc.width, doc.height, nw, nh, dx, dy), paintRgb(doc, rgb!)) : undefined;
   e.command(label, (d) => {
     if (bg && filled) {
       const l = d.layers.find((x) => x.id === bg.id);
@@ -165,9 +165,9 @@ export async function canvasSizeDialog(e: Editor, arg?: unknown) {
       const nw = Math.round(st.w),
         nh = Math.round(st.h);
       $('[data-cs="size"]').textContent = formatBytes(imageBytes(Math.max(1, nw), Math.max(1, nh), bits));
-      const bad = nw < 1 || nh < 1 || nw > 8192 || nh > 8192 || nw * nh > 24_000_000;
+      const bad = !fitsDocument(nw, nh);
       $('[data-cs="note"]').textContent = bad
-        ? 'Use dimensions from 1 to 8192 pixels, up to 24 megapixels.'
+        ? `Use dimensions of at least 1 pixel, up to ${sizeLimit}.`
         : nw < ow || nh < oh
           ? 'The new canvas is smaller: content outside it stays on its layers until you trim or flatten.'
           : hasBackground

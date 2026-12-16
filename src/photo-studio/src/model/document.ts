@@ -10,6 +10,7 @@ import { mapAnnotations, type Annotations } from './annotations';
 import { mapLayoutGeometry } from './layout-geometry';
 import { mapGuide } from './guides';
 import { matrixOfMap, transformVideo } from './video-layer';
+import { fitsDocument, sizeLimit } from '../imaging/dimensions';
 
 // Values match the PSD blend-mode names used by ag-psd. The order of `blends`
 // is the shader's mode index and the menu order.
@@ -323,18 +324,7 @@ export function newDocument(
 /** Most layers (groups included) a document can hold. */
 export const MAX_LAYERS = 8000;
 export function assertSize(w: number, h: number) {
-  if (
-    !Number.isInteger(w) ||
-    !Number.isInteger(h) ||
-    w < 1 ||
-    h < 1 ||
-    w > 8192 ||
-    h > 8192 ||
-    w * h > 24_000_000
-  )
-    throw new Error(
-      "Use dimensions from 1 to 8192 pixels, up to 24 megapixels.",
-    );
+  if (!fitsDocument(w, h)) throw new Error(`Use whole pixel dimensions of at least 1, up to ${sizeLimit}.`);
 }
 export function findLayer(layers: Layer[], id: string): Layer | undefined {
   for (const l of layers) {

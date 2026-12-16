@@ -8,6 +8,7 @@ import {
   emptyGrid,
   gridFromImage,
   packGrid,
+  readColor,
   readMask,
   readRGBA,
   unpackGrid,
@@ -112,6 +113,21 @@ describe('tile grids', () => {
     expect(copy.x).toBe(grid.x);
     expect(copy.bounds).toEqual(grid.bounds);
     expect(Object.keys(copy.tiles).sort()).toEqual(Object.keys(grid.tiles).sort());
+  });
+  it('round trips native pixels spanning four tiles without replacing them with their preview', async () => {
+    for (const data of [
+      new Uint16Array([1, 2, 3, 4, 257, 258, 259, 65535, 1001, 1002, 1003, 1, 32767, 32768, 32769, 65535]),
+      new Float32Array([2, -1, 0.3, 1e-8, -0.2, 0.003, 1.5, 1, 0.2, 0.9, 3.1, 0.2, 0.5, 0.01, -1, 1]),
+    ]) {
+      const store = new TileStore(), dest = new TileStore();
+      const rect = { x: -1, y: 255, width: 2, height: 2 };
+      const grid = gridFromImage(store, { ...rect, data }, rect.x, rect.y);
+      const preview = readRGBA(store, grid, rect);
+      expect(() => writeRect(store, grid, rect.x, rect.y, preview)).toThrow('8-bit');
+      const loaded = await unpackGrid(dest, await packGrid(store, grid));
+      expect(readColor(dest, loaded, rect).data).toEqual(data);
+      expect(loaded.bounds).toEqual(rect);
+    }
   });
 });
 

@@ -1,4 +1,5 @@
 import { assertSize } from './document';
+import type { DeepPixels } from '../imaging/types';
 
 // Native project sources use interleaved, straight RGBA. PSD channel decoding
 // supplies full-range unsigned 16-bit samples or IEEE-754 32-bit samples.
@@ -12,7 +13,7 @@ const headerSize = 16;
 const signature = new Uint8Array([0x50, 0x48, 0x52, 0x41]); // PHRA
 const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
-export function validateRaster(pixels: RasterPixels) {
+export function validateRaster(pixels: DeepPixels) {
   assertSize(pixels.width, pixels.height);
   if (
     !(pixels.data instanceof Uint16Array || pixels.data instanceof Float32Array) ||

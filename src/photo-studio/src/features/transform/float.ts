@@ -2,16 +2,16 @@
 // selection lift the selected pixels of a pixel layer, transform them and put
 // them back over what remains of the layer. Pure functions on tiles, shared by
 // transform sessions and Transform Again.
-import type { IRect, Mask8, RGBA8 } from '../../imaging/types';
+import { pixelBuffer, putSample, sampleDepth, sampleMax, type ColorPixels, type IRect, type Mask8 } from '../../imaging/types';
 import type { Layer, PhotoDocument } from '../../model/document';
-import { gridDocBounds, intersectRect, readMask, readRGBA, writeRect, type TileGrid, type TileStore } from '../../model/tiles';
+import { gridDocBounds, intersectRect, readColor, readMask, writeRect, type TileGrid, type TileStore } from '../../model/tiles';
 import { selectionBounds, selectionGrid } from '../../model/selection';
 
 export type FloatingPixels = {
   // Tight bounds of the lifted pixels (document space).
   rect: IRect;
   // The lifted pixels, weighted by the selection, covering `rect`.
-  image: RGBA8;
+  image: ColorPixels;
   // Selection coverage over `rect`, transformed into the new selection.
   selection: Mask8;
   // The layer with the lifted pixels removed (or, with locked
@@ -31,12 +31,12 @@ export function liftSelection(doc: PhotoDocument, store: TileStore, layer: Layer
   const r = lb && intersectRect(sb, lb);
   if (!r) return null;
   if (!opts.preserveAlpha && coversContent(doc, store, sel, lb!)) return undefined;
-  const src = readRGBA(store, layer.pixels!, r),
+  const src = readColor(store, layer.pixels!, r),
     m = readMask(store, sel, r);
   const n = r.width * r.height;
-  const lifted = new Uint8ClampedArray(n * 4),
-    rest = new Uint8ClampedArray(src.data);
-  const [br, bg, bb] = opts.background;
+  const depth = layer.pixels!.depth;
+  const lifted = pixelBuffer(n * 4, depth), rest = src.data;
+  const background = opts.background.map((v) => v * (sampleMax(depth) / 255));
   let x0 = r.width,
     y0 = r.height,
     x1 = -1,
@@ -47,7 +47,7 @@ export function liftSelection(doc: PhotoDocument, store: TileStore, layer: Layer
     const o = i * 4,
       a = src.data[o + 3];
     if (!a) continue;
-    const fa = Math.round((a * s) / 255);
+    const fa = depth === 32 ? (a * s) / 255 : Math.round((a * s) / 255);
     if (!fa) continue;
     lifted[o] = src.data[o];
     lifted[o + 1] = src.data[o + 1];
@@ -56,9 +56,7 @@ export function liftSelection(doc: PhotoDocument, store: TileStore, layer: Layer
     if (opts.preserveAlpha) {
       // The hole shows the background color; transparency stays as it was.
       const t = s / 255;
-      rest[o] = src.data[o] + (br - src.data[o]) * t;
-      rest[o + 1] = src.data[o + 1] + (bg - src.data[o + 1]) * t;
-      rest[o + 2] = src.data[o + 2] + (bb - src.data[o + 2]) * t;
+      for (let c = 0; c < 3; c++) putSample(rest, o + c, rest[o + c] + (background[c] - rest[o + c]) * t);
     } else rest[o + 3] = a - fa;
     const x = i % r.width,
       y = (i - x) / r.width;
@@ -69,8 +67,8 @@ export function liftSelection(doc: PhotoDocument, store: TileStore, layer: Layer
   }
   if (x1 < 0) return null;
   const rect = { x: r.x + x0, y: r.y + y0, width: x1 - x0 + 1, height: y1 - y0 + 1 };
-  const image = crop({ width: r.width, height: r.height, data: lifted }, x0, y0, rect.width, rect.height, 4) as RGBA8;
-  const selection = crop(m, x0, y0, rect.width, rect.height, 1) as Mask8;
+  const image = crop({ width: r.width, height: r.height, data: lifted }, x0, y0, rect.width, rect.height, 4);
+  const selection = crop(m, x0, y0, rect.width, rect.height, 1);
   const remaining = writeRect(store, layer.pixels!, r.x, r.y, { width: r.width, height: r.height, data: rest });
   return { rect, image, selection, remaining, preserveAlpha: opts.preserveAlpha };
 }
@@ -87,18 +85,21 @@ function coversContent(doc: Pick<PhotoDocument, 'width' | 'height'>, store: Tile
   return true;
 }
 
-function crop(img: { width: number; height: number; data: Uint8Array | Uint8ClampedArray }, x: number, y: number, w: number, h: number, c: 1 | 4) {
-  const data = c === 4 ? new Uint8ClampedArray(w * h * 4) : new Uint8Array(w * h);
+function crop(img: ColorPixels, x: number, y: number, w: number, h: number, c: 4): ColorPixels;
+function crop(img: Mask8, x: number, y: number, w: number, h: number, c: 1): Mask8;
+function crop(img: ColorPixels | Mask8, x: number, y: number, w: number, h: number, c: 1 | 4): { width: number; height: number; data: ColorPixels['data'] | Uint8Array } {
+  const data = c === 4 ? pixelBuffer(w * h * 4, sampleDepth(img.data)) : new Uint8Array(w * h);
   for (let j = 0; j < h; j++) data.set(img.data.subarray(((y + j) * img.width + x) * c, ((y + j) * img.width + x + w) * c), j * w * c);
   return { width: w, height: h, data };
 }
 
 /** Put transformed floating pixels (placed at `x`, `y`) back over the rest of
  * the layer. With locked transparency they paint inside the existing alpha. */
-export function dropFloat(store: TileStore, f: Pick<FloatingPixels, 'remaining' | 'preserveAlpha'>, image: RGBA8 | undefined, x: number, y: number): TileGrid {
+export function dropFloat(store: TileStore, f: Pick<FloatingPixels, 'remaining' | 'preserveAlpha'>, image: ColorPixels | undefined, x: number, y: number): TileGrid {
   if (!image || !image.width || !image.height) return f.remaining;
   const rect = { x, y, width: image.width, height: image.height };
-  const under = readRGBA(store, f.remaining, rect);
+  const under = readColor(store, f.remaining, rect);
+  const max = sampleMax(f.remaining.depth);
   const d = under.data,
     s = image.data;
   for (let o = 0; o < d.length; o += 4) {
@@ -107,13 +108,11 @@ export function dropFloat(store: TileStore, f: Pick<FloatingPixels, 'remaining' 
     const da = d[o + 3];
     if (f.preserveAlpha) {
       // Source-atop: the layer's alpha is kept.
-      const t = sa / 255;
-      d[o] = d[o] + (s[o] - d[o]) * t;
-      d[o + 1] = d[o + 1] + (s[o + 1] - d[o + 1]) * t;
-      d[o + 2] = d[o + 2] + (s[o + 2] - d[o + 2]) * t;
+      const t = sa / max;
+      for (let c = 0; c < 3; c++) putSample(d, o + c, d[o + c] + (s[o + c] - d[o + c]) * t);
       continue;
     }
-    if (sa === 255 || !da) {
+    if (sa === max || !da) {
       d[o] = s[o];
       d[o + 1] = s[o + 1];
       d[o + 2] = s[o + 2];
@@ -121,13 +120,11 @@ export function dropFloat(store: TileStore, f: Pick<FloatingPixels, 'remaining' 
       continue;
     }
     // Source-over in straight alpha.
-    const fa = sa / 255,
-      ba = (da / 255) * (1 - fa),
+    const fa = sa / max,
+      ba = (da / max) * (1 - fa),
       oa = fa + ba;
-    d[o] = (s[o] * fa + d[o] * ba) / oa;
-    d[o + 1] = (s[o + 1] * fa + d[o + 1] * ba) / oa;
-    d[o + 2] = (s[o + 2] * fa + d[o + 2] * ba) / oa;
-    d[o + 3] = oa * 255;
+    for (let c = 0; c < 3; c++) putSample(d, o + c, (s[o + c] * fa + d[o + c] * ba) / oa);
+    putSample(d, o + 3, oa * max);
   }
   return writeRect(store, f.remaining, x, y, under);
 }

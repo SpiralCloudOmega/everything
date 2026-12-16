@@ -1,7 +1,7 @@
 // Projective transforms (affine and perspective) by inverse mapping, the
 // homography solver behind perspective crop, and quad rectification.
-import type { IRect, Progress, RGBA8 } from '../types';
-import { checkCancelled, rgba8 } from '../types';
+import type { ColorData, ColorPixels, IRect, Progress, RGBA8 } from '../types';
+import { checkCancelled, pixelBuffer, putSample, sampleDepth } from '../types';
 import { resize } from './resample';
 import { type EdgeMode, type Interp, type Sampler, samplerFor } from './sampling';
 
@@ -104,8 +104,8 @@ function inverseScales(inv: Mat3, x: number, y: number): [number, number] {
 }
 
 function projectiveRow(
-  source: RGBA8,
-  od: Uint8ClampedArray,
+  source: ColorPixels,
+  od: ColorData,
   y: number,
   W: number,
   x0: number,
@@ -123,10 +123,7 @@ function projectiveRow(
     // Points behind the projection plane have no source.
     if (w <= 0) continue;
     sampler(source, (a * X + b * Y + c) / w, (d * X + e * Y + f) / w, edge, px, 0);
-    od[o] = px[0];
-    od[o + 1] = px[1];
-    od[o + 2] = px[2];
-    od[o + 3] = px[3];
+    for (let channel = 0; channel < 4; channel++) putSample(od, o + channel, px[channel]);
   }
 }
 
@@ -135,16 +132,18 @@ export type TransformOptions = { edge?: EdgeMode; progress?: Progress };
 // Renders `src` transformed by the forward matrix `m` (source pixels to
 // destination pixels) into the destination rectangle `outRect`. Strong
 // reductions are prefiltered by resizing the source first so they do not alias.
+export function transformImage(src: RGBA8, m: Mat3, outRect: IRect, method?: Interp, opts?: TransformOptions): RGBA8;
+export function transformImage(src: ColorPixels, m: Mat3, outRect: IRect, method?: Interp, opts?: TransformOptions): ColorPixels;
 export function transformImage(
-  src: RGBA8,
+  src: ColorPixels,
   m: Mat3,
   outRect: IRect,
   method: Interp = 'bilinear',
   opts: TransformOptions = {},
-): RGBA8 {
+): ColorPixels {
   const W = Math.max(0, Math.round(outRect.width)),
     H = Math.max(0, Math.round(outRect.height));
-  const out = rgba8(W, H);
+  const out = { width: W, height: H, data: pixelBuffer(W * H * 4, sampleDepth(src.data)) };
   let inv = mat3Invert(m);
   if (!inv || !W || !H) return out;
   let source = src;

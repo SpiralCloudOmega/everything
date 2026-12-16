@@ -1,4 +1,5 @@
-import { allLayers, assertSize, containerOf, cropDocument, findLayer, layer, type Layer, type PhotoDocument, type Rect } from './document';
+import { allLayers, containerOf, cropDocument, findLayer, layer, type Layer, type PhotoDocument, type Rect } from './document';
+import { fitsDocument, sizeLimit } from '../imaging/dimensions';
 import { transformBounds, transformSelection } from './transform';
 import { assertEditable } from './layers';
 
@@ -239,11 +240,7 @@ export const canvasGrowth: { pending?: { dx: number; dy: number; dw: number; dh:
 export function expandCanvasToArtboards(doc: PhotoDocument): { dx: number; dy: number } | undefined {
   const r = artboardCanvas(doc);
   if (r.x === 0 && r.y === 0 && r.width === doc.width && r.height === doc.height) return;
-  try {
-    assertSize(r.width, r.height);
-  } catch {
-    throw new Error('Artboards must fit within a canvas of 8192 × 8192 pixels and 24 megapixels.');
-  }
+  if (!fitsDocument(r.width, r.height)) throw new Error(`Artboards must fit within a canvas of ${sizeLimit}.`);
   const w = doc.width,
     h = doc.height;
   cropDocument(doc, r);

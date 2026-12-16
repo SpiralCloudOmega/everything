@@ -1,13 +1,14 @@
 // Runs exact adjustments off the main thread: adjustment kinds through the
 // engine's reference path and the other Image > Adjustments operations by ID.
-import { adjustmentOperations, applyAdjustment, histograms, type Adjustment, type Histograms, type SpatialContext } from '../../imaging/adjust';
-import type { Mask8, OperationContext, ParamValues, RGBA8 } from '../../imaging/types';
+import { adjustNative, adjustmentOperations, applyAdjustment, histograms, type Adjustment, type Histograms, type SpatialContext } from '../../imaging/adjust';
+import type { DeepPixels, Mask8, OperationContext, ParamValues, RGBA8 } from '../../imaging/types';
 
 export type AdjustJob =
   | { id: number; type: 'adjust'; adjustment: Adjustment; image: RGBA8; ctx?: SpatialContext }
+  | { id: number; type: 'native'; adjustment: Adjustment; image: DeepPixels; ctx: SpatialContext & { linear?: boolean }; cover?: Uint8Array }
   | { id: number; type: 'operation'; operation: string; values: ParamValues; context: OperationContext; image: RGBA8 }
   | { id: number; type: 'histograms'; image: RGBA8; selection?: Mask8 };
-export type AdjustReply = { id: number; image?: RGBA8; hist?: Histograms; error?: string; ms?: number };
+export type AdjustReply = { id: number; image?: RGBA8; native?: DeepPixels; hist?: Histograms; error?: string; ms?: number };
 
 const scope = self as unknown as { onmessage: ((ev: MessageEvent<AdjustJob>) => void) | null; postMessage: (m: AdjustReply, t?: Transferable[]) => void };
 scope.onmessage = async (ev) => {
@@ -16,6 +17,11 @@ scope.onmessage = async (ev) => {
   try {
     if (job.type === 'histograms') {
       scope.postMessage({ id: job.id, hist: histograms(job.image, job.selection) });
+      return;
+    }
+    if (job.type === 'native') {
+      const native = adjustNative(job.image, job.adjustment, job.ctx, job.cover);
+      scope.postMessage({ id: job.id, native, ms: performance.now() - t0 }, [native.data.buffer]);
       return;
     }
     let out: RGBA8;

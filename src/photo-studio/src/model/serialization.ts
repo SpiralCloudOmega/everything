@@ -59,6 +59,7 @@ export async function serialize(
   const doc = structuredClone(live);
   for (const [k, v] of Object.entries(projectExtras.get(assets)?.(live) ?? {})) (doc as unknown as Record<string, unknown>)[k] = v;
   const pack = async (grid: TileGrid): Promise<PackedRef> => {
+    if (grid.depth && grid.depth !== doc.bitsPerChannel) throw new Error('Pixel depth does not match the document.');
     const id = crypto.randomUUID();
     packs.set(id, await packGrid(assets.tiles, grid));
     return { pack: id };
@@ -259,6 +260,7 @@ export function validateDocument(value: unknown): PhotoDocument {
           (typeof (g as TileGrid).tiles === 'object' && [1, 4].includes((g as TileGrid).channels)));
       if ((l.kind === 'pixel') !== (l.pixels !== undefined) || (l.pixels && !packed(l.pixels)) || (l.maskGrid && !packed(l.maskGrid)))
         throw new Error('Invalid pixel layer.');
+      if (l.pixels?.depth && l.pixels.depth !== doc.bitsPerChannel) throw new Error('Pixel depth does not match the document.');
       validateLiveFilters(l, packed);
       if (l.video !== undefined) {
         if (l.kind !== 'pixel') throw new Error('Invalid video layer.');
@@ -504,7 +506,9 @@ export async function deserialize(
       const part = packs.get((ref as PackedRef).pack);
       if (!part) throw new Error('Missing pixel tile pack.');
       packs.delete((ref as PackedRef).pack);
-      return unpackGrid(assets.tiles, part);
+      const grid = await unpackGrid(assets.tiles, part);
+      if (grid.depth && grid.depth !== document.bitsPerChannel) throw new Error('Pixel depth does not match the document.');
+      return grid;
     };
     for (const l of allLayers(document.layers)) {
       if (l.pixels) {

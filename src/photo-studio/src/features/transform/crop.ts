@@ -5,6 +5,7 @@ import { registerCommand, registerTool, type Command, type Tool } from '../../ap
 import type { CanvasPointer } from '../../app/pointer';
 import { svg } from '../../app/icons';
 import { allLayers, cropDocument } from '../../model/document';
+import { fitsDocument, sizeLimit } from '../../imaging/dimensions';
 import { commitPixelTranslation, syncPixelTransform } from '../../model/pixel-layer';
 import { setDocumentResolution } from '../../model/text-layer';
 import { homography, type Point } from '../../imaging/filters/warp';
@@ -167,16 +168,16 @@ async function commitCrop(e: Editor) {
   const s = settings(e);
   const w = Math.max(1, Math.round(b.w)),
     h = Math.max(1, Math.round(b.h));
-  if (w > 8192 || h > 8192 || w * h > 24_000_000) {
-    e.message('Crop size must be 8192 pixels or less per side and 24 megapixels or less.');
+  if (!fitsDocument(w, h)) {
+    e.message(`Crop size must fit within ${sizeLimit}.`);
     return;
   }
   // W x H x Resolution resamples after cropping: check that size up front so
   // the crop is not left half done.
   const ppi = s.resUnit === 'PPCM' ? s.res * 2.54 : s.res;
   const target = s.preset === 'whr' && s.tw > 0 && s.th > 0 ? { width: Math.max(1, Math.round(toPixels(s.tw, s.tunit, ppi, w))), height: Math.max(1, Math.round(toPixels(s.th, s.tunit, ppi, h))) } : undefined;
-  if (target && (target.width > 8192 || target.height > 8192 || target.width * target.height > 24_000_000)) {
-    e.message('The crop’s width and height must come to 8192 pixels or less per side and 24 megapixels or less at this resolution.');
+  if (target && !fitsDocument(target.width, target.height)) {
+    e.message(`The crop must fit within ${sizeLimit} at this resolution.`);
     return;
   }
   // Committing the untouched box changes nothing: no empty Crop step.
@@ -282,8 +283,8 @@ async function commitPerspective(e: Editor) {
   const auto = rectifiedSize(q);
   const w = s.w && s.w > 0 ? Math.round(s.w) : auto.width,
     h = s.h && s.h > 0 ? Math.round(s.h) : auto.height;
-  if (w > 8192 || h > 8192 || w * h > 24_000_000) {
-    e.message('The corrected image would exceed 8192 pixels or 24 megapixels; enter a smaller size.');
+  if (!fitsDocument(w, h)) {
+    e.message(`The corrected image would exceed the document limits (${sizeLimit}); enter a smaller size.`);
     return;
   }
   let m;

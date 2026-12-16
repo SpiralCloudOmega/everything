@@ -4,7 +4,7 @@ import type { Editor } from '../../editor';
 import { allLayers, type Layer, type PhotoDocument } from '../../model/document';
 import { isSpatialKind } from '../../imaging/adjust/model';
 import { escapeXML } from '../../model/assets';
-import { gridDocBounds, intersectRect, parseKey, readMask, readRGBA, TILE, unionRect } from '../../model/tiles';
+import { intersectRect, parseKey, readMask, TILE, unionRect } from '../../model/tiles';
 import type { IRect } from '../../imaging/types';
 import { PsdPreviewEditError, saveOriginalPsd } from '../../model/psd-original';
 import { createOffscreenRenderer } from '../offscreen-renderer';
@@ -76,19 +76,7 @@ export async function buildPsd(e: Editor): Promise<{ blob: Blob; extension: 'psd
         await renderer.render(snapshot, e.assets);
         return renderer.rawPixels();
       },
-      async (l) => {
-        if (l.kind !== 'pixel' || !l.pixels) return renderer.rawSourcePixels(l, e.assets);
-        const b = gridDocBounds(l.pixels)!;
-        const bytes = readRGBA(e.assets.tiles, l.pixels, b).data;
-        // Tiles are 8-bit; high-depth documents take widened samples.
-        const data =
-          depth === 16
-            ? Uint16Array.from(bytes, (v) => v * 257)
-            : depth === 32
-              ? Float32Array.from(bytes, (v) => v / 255)
-              : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length);
-        return { width: b.width, height: b.height, data };
-      },
+      (l) => renderer.rawSourcePixels(l, e.assets, depth),
       (id) => e.assets.blob(id),
       (l) => maskGridPlane(e, l),
       { composite, channels: psdChannels(e, doc) },

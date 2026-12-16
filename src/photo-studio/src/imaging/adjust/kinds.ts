@@ -74,7 +74,7 @@ function curves(p: AdjustmentParamsMap['curves']): Plan {
   return Object.keys(curves).length ? { curves } : EMPTY;
 }
 
-function exposure(p: AdjustmentParamsMap['exposure']): Plan {
+function exposure(p: AdjustmentParamsMap['exposure'], linear: boolean): Plan {
   const e = clamp(fin(p.exposure), -20, 20),
     off = clamp(fin(p.offset), -0.5, 0.5),
     g = clamp(fin(p.gamma, 1) || 1, 0.01, 9.99);
@@ -85,6 +85,10 @@ function exposure(p: AdjustmentParamsMap['exposure']): Plan {
   return {
     curves: {
       rgb: (x) => {
+        if (linear) {
+          const v = x * mul + off;
+          return inv === 1 ? v : Math.sign(v) * Math.pow(Math.abs(v), inv);
+        }
         let v = srgbToLinear(x) * mul + off;
         v = v <= 0 ? 0 : inv === 1 ? v : Math.pow(v, inv);
         return clamp01(linearToSrgb(v));
@@ -582,7 +586,7 @@ function colorVibrance(p: AdjustmentParamsMap['color-vibrance']): Plan {
   return plan.curves || plan.pixel ? plan : EMPTY;
 }
 
-export function planFor(adj: Adjustment): Plan {
+export function planFor(adj: Adjustment, linear = false): Plan {
   switch (adj.kind) {
     case 'brightness-contrast':
       return brightnessContrast(adj.params);
@@ -591,7 +595,7 @@ export function planFor(adj: Adjustment): Plan {
     case 'curves':
       return curves(adj.params);
     case 'exposure':
-      return exposure(adj.params);
+      return exposure(adj.params, linear);
     case 'vibrance':
       return vibrance(adj.params);
     case 'hue-saturation':

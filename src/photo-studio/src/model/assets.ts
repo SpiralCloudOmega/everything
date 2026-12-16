@@ -13,6 +13,7 @@ import { psdOriginalMimeType, validateOriginalPsd } from './psd-original';
 import { projectMimeType, sourceMimeType } from './embedded';
 
 import { TileStore } from './tiles';
+import { fitsDocument, sizeLimit } from '../imaging/dimensions';
 export class Assets {
   readonly tiles = new TileStore();
   private urls = new Map<string, string>();
@@ -108,9 +109,9 @@ export class Assets {
       premultiplyAlpha: 'none',
       colorSpaceConversion: 'default',
     });
-    if (bitmap.width > 8192 || bitmap.height > 8192 || bitmap.width * bitmap.height > 24_000_000) {
+    if (!fitsDocument(bitmap.width, bitmap.height)) {
       bitmap.close();
-      throw new Error('This image exceeds the 24 megapixel or 8192 pixel limit.');
+      throw new Error(`This image exceeds the document limits (${sizeLimit}).`);
     }
     this.blobs.set(id, blob);
     this.bitmaps.set(id, bitmap);

@@ -6,6 +6,7 @@
 import type { Editor } from '../../editor';
 import type { ScriptHost } from '../scripting/host';
 import { blends } from '../../model/document';
+import { fitsDocument, sizeLimit } from '../../imaging/dimensions';
 import { ADJUSTMENT_KINDS, ADJUSTMENT_LABELS, PHOTO_FILTER_PRESETS, defaultParams, type AdjustmentKind } from '../../imaging/adjust/model';
 import { coerceArgs, compactJSON, parseColor, summarizeArgs, type Param } from './params';
 
@@ -217,7 +218,7 @@ export const OPS: OpSpec[] = [
       else if (h === undefined) h = Math.round((H * w) / W);
       w = Math.max(1, w!);
       h = Math.max(1, h!);
-      if (w > 8192 || h > 8192 || w * h > 24_000_000) throw new Error(`${w} × ${h} px exceeds the document limits (8192 pixels per side, 24 megapixels).`);
+      if (!fitsDocument(w, h)) throw new Error(`${w} × ${h} px exceeds the document limits (${sizeLimit}).`);
       const { resampleDocument } = await import('../transform/image-size');
       resampleDocument(e, w, h, (a.method as never) ?? 'bicubic');
       e.fit();

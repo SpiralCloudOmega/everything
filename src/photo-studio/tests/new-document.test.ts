@@ -48,7 +48,8 @@ describe('new document units', () => {
   });
   it('reports sizes beyond the limits', () => {
     expect(specPixels({ ...defaultSpec(), width: 9000, height: 10 }).error).toMatch(/8192/);
-    expect(specPixels({ ...defaultSpec(), width: 6000, height: 4001 }).error).toMatch(/24 megapixels/);
+    expect(specPixels({ ...defaultSpec(), width: 8000, height: 6000 }).error).toBeUndefined();
+    expect(specPixels({ ...defaultSpec(), width: 8000, height: 6001 }).error).toMatch(/48 megapixels/);
     expect(specPixels({ ...defaultSpec(), width: 0, height: 10 }).error).toMatch(/greater than zero/);
     expect(specPixels({ ...defaultSpec(), width: 1, height: 1, unit: 'in', ppi: 0.5 }).error).toMatch(/resolution/);
     expect(specPixels({ ...defaultSpec(), width: 10, height: 10, unit: 'cm', ppi: 100, ppiUnit: 'ppcm' })).toMatchObject({ width: 1000, height: 1000 });
@@ -56,6 +57,12 @@ describe('new document units', () => {
   it('estimates memory by mode', () => {
     expect(documentBytes(10, 10, 'rgb')).toBe(300);
     expect(documentBytes(10, 10, 'grayscale')).toBe(100);
+    expect(documentBytes(8000, 6000, 'rgb', 16)).toBe(288_000_000);
+  });
+  it('restores the saved depth and restricts high-depth creation to RGB', () => {
+    const spec = validSpec({ ...defaultSpec(), depth: 32 })!;
+    expect(spec.depth).toBe(32);
+    expect(specPixels({ ...spec, mode: 'cmyk' }).error).toMatch(/RGB/);
   });
   it('validates stored specs', () => {
     expect(validSpec({ width: 'x', height: 3 })).toBeUndefined();

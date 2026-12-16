@@ -13,7 +13,8 @@ import {
   selectionOutline,
   type SelectionOp,
 } from '../model/selection';
-import { readMask, type TileGrid } from '../model/tiles';
+import { readColor, readMask, type TileGrid } from '../model/tiles';
+import { sampleMax } from '../imaging/types';
 import type { Mask8 } from '../imaging/types';
 import { compositeRGBA, layerRGBA } from './pixels';
 import { recordsSettings, settingsDialog } from './action-settings';
@@ -598,7 +599,10 @@ async function wandRGBA(e: Editor) {
 async function wandImage(e: Editor): Promise<{ width: number; height: number; data: ArrayLike<number>; unit: number }> {
   const l = e.layer;
   const doc = e.doc;
-  if ((doc.bitsPerChannel ?? 8) > 8 && !(l?.kind === 'pixel' && !e.settings.sampleAllLayers)) {
+  if (l?.pixels && !e.settings.sampleAllLayers) {
+    return { ...readColor(e.assets.tiles, l.pixels, canvasRect(doc)), unit: sampleMax(l.pixels.depth) / 255 };
+  }
+  if ((doc.bitsPerChannel ?? 8) > 8) {
     const raw = e.settings.sampleAllLayers || !l ? await e.renderer.documentPixels(doc, e.assets) : await e.renderer.layerPixels(l, doc, e.assets);
     if (raw instanceof Float32Array) return { width: doc.width, height: doc.height, data: raw, unit: 1 / 255 };
   }

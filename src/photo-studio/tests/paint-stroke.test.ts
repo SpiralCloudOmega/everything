@@ -4,6 +4,7 @@ import {
   emptyGrid,
   filledMask,
   gridFromImage,
+  readColor,
   readRGBA,
   writeRect,
 } from '../src/model/tiles';
@@ -16,6 +17,24 @@ const solid = (w: number, h: number, rgba: number[]) => {
   return { width: w, height: h, data };
 };
 const tip = { size: 20, hardness: 1, spacing: 0.25, roundness: 1, angle: 0 };
+
+it('keeps sub-byte alpha, HDR colors and shared tiles across an eraser stroke', () => {
+  const store = new TileStore();
+  const data = new Float32Array(257 * 4);
+  data.set([-0.25, 2.125, 0.012345, 1e-8]);
+  data.set([1.25, 1, 0, 1], 256 * 4);
+  const base = gridFromImage(store, { width: 257, height: 1, data });
+  const s = new StrokeSession(store, base, {
+    tip, flow: 1, opacity: 0.5, target: { kind: 'color', rgb: [0, 0, 0], mode: 'normal', erase: true },
+  });
+  s.addPoint(0.5, 0.5);
+  const edited = s.commit();
+  const first = { x: 0, y: 0, width: 1, height: 1 };
+  expect(readColor(store, edited, first).data).toEqual(new Float32Array([-0.25, 2.125, 0.012345, 5e-9]));
+  expect(readColor(store, base, first).data).toEqual(data.slice(0, 4));
+  expect(edited.tiles['1,0']).toBe(base.tiles['1,0']);
+  expect(edited.bounds).toEqual({ x: 0, y: 0, width: 257, height: 1 });
+});
 
 describe('stroke sessions on locked transparency', () => {
   it('Behind and Clear leave a layer with locked transparency unchanged', () => {

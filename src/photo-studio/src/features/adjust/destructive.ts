@@ -6,9 +6,8 @@ import { ADJUSTMENT_KINDS, ADJUSTMENT_LABELS, LAYER_ONLY_KINDS, adjustmentOperat
 import type { RGBA8 } from '../../imaging/types';
 import { readMask } from '../../model/tiles';
 import { selectionGrid } from '../../model/selection';
-import { applyToLayer } from '../pixels';
 import { lazy } from '../../app/lazy';
-import { adjustInWorker } from './worker-client';
+import { adjustLayer } from './apply';
 import { deferRecording } from '../filters/record';
 import { specAdjustment } from './spec';
 
@@ -44,7 +43,7 @@ function paramsOf(arg: unknown, key: 'params' | 'initial' = 'params'): Record<st
 
 /** Apply an adjustment derived from the target pixels themselves. */
 async function analyzed(e: Editor, label: string, make: (src: RGBA8, sel?: ReturnType<typeof selectionFor>) => Adjustment) {
-  await applyToLayer(e, label, (src, rect) => adjustInWorker(src, make(src, selectionFor(e, rect))));
+  await adjustLayer(e, label, (src, rect) => make(src, selectionFor(e, rect)));
 }
 
 export function registerDestructiveCommands(e: Editor) {
@@ -60,7 +59,7 @@ export function registerDestructiveCommands(e: Editor) {
       shortcut: SHORTCUTS[kind],
       enabled: canAdjust,
       run: async (ed, arg) => {
-        if (kind === 'invert') return void (await applyToLayer(ed, 'Invert', (src) => adjustInWorker(src, { kind: 'invert', params: {} })));
+        if (kind === 'invert') return adjustLayer(ed, 'Invert', { kind: 'invert', params: {} });
         const m = await dialogs();
         const given = paramsOf(arg);
         if (given) await m.applyAdjustment(ed, kind, given);
@@ -92,7 +91,7 @@ export function registerDestructiveCommands(e: Editor) {
     run: (ed) => {
       const params = defaultParams('hue-saturation');
       params.master.saturation = -100;
-      return applyToLayer(ed, 'Desaturate', (src) => adjustInWorker(src, { kind: 'hue-saturation', params }));
+      return adjustLayer(ed, 'Desaturate', { kind: 'hue-saturation', params });
     },
   });
   registerCommand({

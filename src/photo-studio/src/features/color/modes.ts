@@ -4,6 +4,7 @@
 // the mode's gamut).
 import type { Editor } from '../../editor';
 import { mapDocumentGeometry, type ColorMode, type DuotoneInkSpec, type PhotoDocument } from '../../model/document';
+import { fitsDocument, sizeLimit } from '../../imaging/dimensions';
 import { escapeXML } from '../../model/assets';
 import { formDialog } from '../../ui/dialog';
 import {
@@ -250,8 +251,8 @@ async function bitmapDialog(e: Editor) {
   lastBitmap = { resolution: outRes, method: v.method, frequency: Number(v.frequency) || 53, angle: Number(v.angle) || 0, shape: v.shape };
   const w2 = Math.max(1, Math.round((doc.width * outRes) / inRes)),
     h2 = Math.max(1, Math.round((doc.height * outRes) / inRes));
-  if (w2 > 8192 || h2 > 8192 || w2 * h2 > 24_000_000) {
-    e.message(`At ${outRes} pixels/inch the image would be ${w2} × ${h2} px, above the 8192 px / 24 megapixel limit. Choose a lower output resolution.`);
+  if (!fitsDocument(w2, h2)) {
+    e.message(`At ${outRes} pixels/inch the image would be ${w2} × ${h2} px, above the document limits (${sizeLimit}). Choose a lower output resolution.`);
     return;
   }
   const opts: BitmapOptions = {

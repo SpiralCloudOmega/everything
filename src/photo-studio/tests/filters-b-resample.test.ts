@@ -32,6 +32,14 @@ const methods: ResizeMethod[] = [
 ];
 
 describe('resize', () => {
+  it('preserves sub-byte differences and unclipped colors through resizing and transforms', () => {
+    const source = { width: 2, height: 1, data: new Uint16Array([1001, 0, 500, 65535, 1003, 0, 502, 65535]) };
+    expect(resize(source, 1, 1, 'bilinear').data).toEqual(new Uint16Array([1002, 0, 501, 65535]));
+    const hdr = { width: 1, height: 1, data: new Float32Array([-0.25, 2, 0.015625, 0.00001]) };
+    const moved = transformImage(hdr, [1, 0, 5, 0, 1, 2, 0, 0, 1], { x: 5, y: 2, width: 1, height: 1 }, 'bicubic');
+    expect(moved.data).toEqual(hdr.data);
+  });
+
   it('keeps a constant image constant for every method, up and down', () => {
     const src = rgba8(37, 23, [200, 100, 50, 180]);
     for (const m of methods)

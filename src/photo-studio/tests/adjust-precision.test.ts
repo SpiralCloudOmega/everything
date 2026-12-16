@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ADJUSTMENT_KINDS, isSpatialKind, applyAdjustment, applyCompiled, compileAdjustment, type AdjustmentKind } from '../src/imaging/adjust';
+import { ADJUSTMENT_KINDS, adjustNative, isSpatialKind, applyAdjustment, applyCompiled, compileAdjustment, type AdjustmentKind } from '../src/imaging/adjust';
 import { diffStats, randomImage, sampleAdjustment } from './adjust-fixtures';
 
 // GPU path (curves + 33^3 trilinear LUT) against the exact CPU path on random
@@ -32,6 +32,14 @@ const MAX_ERROR: Record<AdjustmentKind, number> = {
   relight: 0,
 };
 const EXACT_ONLY = new Set<AdjustmentKind>(['threshold']);
+
+it('changes linear exposure without clipping HDR or quantizing selection weights', () => {
+  const data = new Float32Array([3, -0.25, 0.125, 0.002, 7, 0, 1, 1]);
+  const adj = { kind: 'exposure', params: { exposure: 1, offset: 0, gamma: 1 } } as const;
+  adjustNative({ width: 2, height: 1, data }, adj, { linear: true }, new Uint8Array([128, 0]));
+  const gain = 1 + 128 / 255;
+  expect(data).toEqual(new Float32Array([3 * gain, -0.25 * gain, 0.125 * gain, 0.002, 7, 0, 1, 1]));
+});
 
 describe('compiled GPU path vs exact CPU path', () => {
   const images = [randomImage(256, 256, 101), randomImage(129, 77, 202)];

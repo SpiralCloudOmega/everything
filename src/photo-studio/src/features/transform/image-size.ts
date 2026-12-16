@@ -5,10 +5,11 @@ import { allLayers, assertSize, resizeDocument, type PhotoDocument } from '../..
 import { setLayerPixels, setLivePixels } from '../../model/pixel-layer';
 import { remapCompPositions } from '../../model/layer-comps';
 import { setDocumentResolution } from '../../model/text-layer';
-import { emptyGrid, gridDocBounds, gridFromImage, readMask, readRGBA, writeRect, type TileGrid, type TileStore } from '../../model/tiles';
+import { emptyGrid, gridDocBounds, gridFromImage, readColor, readMask, writeRect, type TileGrid, type TileStore } from '../../model/tiles';
 import { applySelection, selectionGrid } from '../../model/selection';
 import { resize, type ResizeMethod } from '../../imaging/filters/resample';
 import type { IRect, RGBA8 } from '../../imaging/types';
+import { fitsDocument, sizeLimit } from '../../imaging/dimensions';
 import { svg } from '../../app/icons';
 import { compositeRGBA } from '../pixels';
 import { automaticMethod, formatBytes, fromPixels, imageBytes, isPhysical, maskFromRGBA, ppcmToPpi, ppiToPpcm, rgbaFromMask, toPixels, type LengthUnit } from './math';
@@ -39,7 +40,7 @@ function resizeGrid(store: TileStore, grid: TileGrid, sx: number, sy: number, me
     const b = gridDocBounds(grid);
     if (!b) return grid;
     const nb = scaleRect(b, sx, sy);
-    return gridFromImage(store, resize(readRGBA(store, grid, b), nb.width, nb.height, method), nb.x, nb.y);
+    return gridFromImage(store, resize(readColor(store, grid, b), nb.width, nb.height, method), nb.x, nb.y);
   }
   // Masks: resample the stored region; absent tiles keep the fill value.
   const keys = Object.keys(grid.tiles);
@@ -257,8 +258,8 @@ export async function imageSizeDialog(e: Editor, arg?: unknown) {
       $('[data-is="size"]').textContent = formatBytes(now);
       $('[data-is="was"]').textContent = now !== was ? `(was ${formatBytes(was)})` : '';
       $('[data-is="dims"]').textContent = `${pw} px × ${ph} px`;
-      const tooBig = pw > 8192 || ph > 8192 || pw * ph > 24_000_000;
-      $('[data-is="note"]').textContent = invalid.size ? (invalid.has(res) && invalid.size === 1 ? 'Enter a resolution greater than 0.' : 'Enter a width and height greater than 0.') : tooBig ? 'Use dimensions up to 8192 pixels and 24 megapixels.' : st.resample ? `Resample with ${RESAMPLE_METHODS.find(([v]) => v === st.method)![1].replace(/ \(.*\)/, '')}${st.method === 'automatic' ? ` (${labelFor(resolveMethod('automatic', ow, oh, pw, ph))})` : ''}.` : 'Pixel dimensions stay the same; only the print size and resolution change.';
+      const tooBig = !fitsDocument(pw, ph);
+      $('[data-is="note"]').textContent = invalid.size ? (invalid.has(res) && invalid.size === 1 ? 'Enter a resolution greater than 0.' : 'Enter a width and height greater than 0.') : tooBig ? `Use dimensions up to ${sizeLimit}.` : st.resample ? `Resample with ${RESAMPLE_METHODS.find(([v]) => v === st.method)![1].replace(/ \(.*\)/, '')}${st.method === 'automatic' ? ` (${labelFor(resolveMethod('automatic', ow, oh, pw, ph))})` : ''}.` : 'Pixel dimensions stay the same; only the print size and resolution change.';
       (form.querySelector('[type=submit]') as HTMLButtonElement).disabled = tooBig || invalid.size > 0;
       clearTimeout(previewTimer);
       previewTimer = window.setTimeout(() => void drawPreview(canvas, composite, ow, oh, st), 120);
