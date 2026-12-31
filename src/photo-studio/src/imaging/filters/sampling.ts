@@ -6,13 +6,13 @@
 // pixel exactly for every interpolating kernel. Colors are averaged with alpha
 // weights (premultiplied accumulation, then divided by the accumulated alpha) so
 // transparent neighbours never bleed black into edges.
-import type { IRect, Mask8, ParamValues, Progress, RGBA8 } from '../types';
-import { checkCancelled, rgba8 } from '../types';
+import type { ColorPixels, IRect, Mask8, ParamValues, Progress, RGBA8 } from '../types';
+import { checkCancelled, rgba8, sampleDepth, sampleMax } from '../types';
 
 export type EdgeMode = 'transparent' | 'clamp' | 'wrap' | 'mirror';
 export type Interp = 'nearest' | 'bilinear' | 'bicubic' | 'mitchell' | 'lanczos';
-// Writes straight RGBA in 0..255 floats to out[o..o+3].
-export type Sampler = (src: RGBA8, x: number, y: number, edge: EdgeMode, out: Float32Array, o: number) => void;
+// Writes straight RGBA floats in the source's sample range to out[o..o+3].
+export type Sampler = (src: ColorPixels, x: number, y: number, edge: EdgeMode, out: Float32Array, o: number) => void;
 
 // Maps an integer tap index into [0, n) or -1 for "transparent".
 export function edgeIndex(i: number, n: number, edge: EdgeMode): number {
@@ -38,7 +38,7 @@ function zero(out: Float32Array, o: number) {
   out[o] = out[o + 1] = out[o + 2] = out[o + 3] = 0;
 }
 
-export function sampleNearest(src: RGBA8, x: number, y: number, edge: EdgeMode, out: Float32Array, o: number) {
+export function sampleNearest(src: ColorPixels, x: number, y: number, edge: EdgeMode, out: Float32Array, o: number) {
   const { width: w, height: h, data: d } = src;
   const xi = edgeIndex(Math.floor(x), w, edge),
     yi = edgeIndex(Math.floor(y), h, edge);
@@ -50,7 +50,7 @@ export function sampleNearest(src: RGBA8, x: number, y: number, edge: EdgeMode, 
   out[o + 3] = d[k + 3];
 }
 
-export function sampleBilinear(src: RGBA8, x: number, y: number, edge: EdgeMode, out: Float32Array, o: number) {
+export function sampleBilinear(src: ColorPixels, x: number, y: number, edge: EdgeMode, out: Float32Array, o: number) {
   const { width: w, height: h, data: d } = src;
   x -= 0.5;
   y -= 0.5;
@@ -80,7 +80,7 @@ export function sampleBilinear(src: RGBA8, x: number, y: number, edge: EdgeMode,
     a01 = i01 < 0 ? 0 : (1 - fx) * fy * d[i01 + 3],
     a11 = i11 < 0 ? 0 : fx * fy * d[i11 + 3];
   const a = a00 + a10 + a01 + a11;
-  if (a <= 1e-6) return zero(out, o);
+  if (a <= (d instanceof Float32Array ? 0 : 1e-6)) return zero(out, o);
   let r = 0,
     g = 0,
     b = 0;
@@ -125,7 +125,7 @@ function catmullRom(f: number, w: Float64Array) {
 }
 
 function sampleSeparable(
-  src: RGBA8,
+  src: ColorPixels,
   x: number,
   y: number,
   edge: EdgeMode,
@@ -206,11 +206,11 @@ function sampleSeparable(
       }
     }
   }
-  if (a <= 1e-3) return zero(out, o);
+  if (a <= (d instanceof Float32Array ? 0 : 1e-3)) return zero(out, o);
   out[o] = r / a;
   out[o + 1] = g / a;
   out[o + 2] = b / a;
-  out[o + 3] = a > 255 ? 255 : a;
+  out[o + 3] = Math.min(sampleMax(sampleDepth(d)), a);
 }
 export const sampleBicubic: Sampler = (s, x, y, e, out, o) => sampleSeparable(s, x, y, e, out, o, 4, 0);
 export const sampleMitchell: Sampler = (s, x, y, e, out, o) => sampleSeparable(s, x, y, e, out, o, 4, 1);

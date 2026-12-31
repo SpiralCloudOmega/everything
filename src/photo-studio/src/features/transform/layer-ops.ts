@@ -5,17 +5,18 @@ import { allLayers, findLayer, mapDocumentGeometry, type Layer, type PhotoDocume
 import { assertEditable } from '../../model/layers';
 import { carryMask, setLayerPixels, setLivePixels, setPixelResampleMethod } from '../../model/pixel-layer';
 import { transformVideo } from '../../model/video-layer';
-import { emptyGrid, gridDocBounds, gridFromImage, readMask, readRGBA, TILE, writeRect, parseKey, type TileGrid, type TileStore } from '../../model/tiles';
+import { emptyGrid, gridDocBounds, gridFromImage, readColor, readMask, readRGBA, TILE, writeRect, parseKey, type TileGrid, type TileStore } from '../../model/tiles';
 import { applySelection, maskGrid, selectionGrid } from '../../model/selection';
 import { layerLock } from '../../model/locks';
 import { dropFloat, liftSelection } from './float';
 import { carryGridMask, normalizeAngle, selectionFrame } from '../../model/transform';
 import { settingsDialog } from '../action-settings';
-import type { IRect, Mask8, RGBA8 } from '../../imaging/types';
+import type { ColorPixels, IRect, RGBA8 } from '../../imaging/types';
+import { fitsDocument, sizeLimit } from '../../imaging/dimensions';
 import { applyMat3, type Mat3 } from '../../imaging/filters/warp';
 import { remapCompPositions } from '../../model/layer-comps';
 import { mapMaskPoints } from '../../model/paths';
-import { hexRgb, layerRGBA, legacyMaskToGrid } from '../pixels';
+import { documentColor, hexRgb, legacyMaskToGrid, paintRgb } from '../pixels';
 import { hasMask } from '../../model/masks';
 import {
   about,
@@ -73,8 +74,8 @@ export function transformMaskGrid(store: TileStore, grid: TileGrid, m: Mat3, met
   if (!r) return grid;
   const fill = grid.fill ?? 0;
   const mask = readMask(store, grid, r);
-  const exact = exactPlacement(mask as unknown as RGBA8, compose(m, translate(r.x, r.y)));
-  if (exact) return writeRect(store, { ...emptyGrid(1), fill }, exact.rect.x, exact.rect.y, exact.image as unknown as Mask8);
+  const exact = exactPlacement(mask, compose(m, translate(r.x, r.y)));
+  if (exact) return writeRect(store, { ...emptyGrid(1), fill }, exact.rect.x, exact.rect.y, exact.image);
   // Resample "distance from fill" so the transparent outside blends to fill.
   const inv = fill === 255;
   if (inv) for (let i = 0; i < mask.data.length; i++) mask.data[i] = 255 - mask.data[i];
@@ -88,9 +89,9 @@ export function transformMaskGrid(store: TileStore, grid: TileGrid, m: Mat3, met
 export function transformPixelGrid(store: TileStore, grid: TileGrid, m: Mat3, method = samplerInterp('bicubic'), doc?: Pick<PhotoDocument, 'width' | 'height'>): TileGrid {
   const b = gridDocBounds(grid);
   if (!b) return grid;
-  const src = readRGBA(store, grid, b);
+  const src = readColor(store, grid, b);
   const out = renderFrame(src, b, mapQuad(m, rectQuad(b)), undefined, { method, exact: true, doc });
-  return out ? gridFromImage(store, out.image, out.rect.x, out.rect.y) : emptyGrid(4);
+  return out ? gridFromImage(store, out.image, out.rect.x, out.rect.y) : emptyGrid(4, 0, 0, grid.depth);
 }
 /** Layer transform (center-rotated rectangle) carried through a similarity. */
 function moveTransform(l: Layer, m: Mat3) {
@@ -158,7 +159,7 @@ export async function prepareLayers(e: Editor, leaves: Layer[], m: Mat3, docAfte
     else {
       // Type, shapes and others: rasterize within the canvas, then rearrange.
       const plain: Layer = { ...l, opacity: 1, blend: 'normal', fillOpacity: 1, maskGrid: undefined, mask: null, maskAsset: undefined, pixelMask: undefined, maskStrokes: undefined };
-      const img = await layerRGBA(e, plain);
+      const img = documentColor(await e.renderer.layerPixels(plain, e.doc, e.assets), e.doc);
       p.pixels = transformPixelGrid(store, gridFromImage(store, img), m, method, docAfter);
       p.toPixel = true;
     }
@@ -216,7 +217,7 @@ function transformSelectedPixels(e: Editor, roots: Layer[], label: string, place
     return false;
   }
   const store = e.assets.tiles;
-  const f = liftSelection(e.doc, store, only, { preserveAlpha: !!only.background || layerLock(e.doc.layers, only.id, 'transparency'), background: hexRgb(e.background) });
+  const f = liftSelection(e.doc, store, only, { preserveAlpha: !!only.background || layerLock(e.doc.layers, only.id, 'transparency'), background: paintRgb(e.doc, hexRgb(e.background)) });
   if (f === null) {
     e.message('The selected area is empty. Select some of the layer’s pixels to transform them.');
     return false;
@@ -225,7 +226,7 @@ function transformSelectedPixels(e: Editor, roots: Layer[], label: string, place
   const method = samplerInterp(e.settings.transformInterpolation as string);
   const { quad, mesh } = place(f.rect);
   const render = (img: RGBA8) => renderFrame(img, f.rect, quad, mesh, { method, exact: true, doc: e.doc });
-  const r = render(f.image);
+  const r = renderFrame(f.image, f.rect, quad, mesh, { method, exact: true, doc: e.doc });
   const grid = dropFloat(store, f, r?.image, r?.rect.x ?? 0, r?.rect.y ?? 0);
   const shape = render(rgbaFromMask(f.selection));
   const selection = shape ? maskGrid(store, maskFromRGBA(shape.image), shape.rect.x, shape.rect.y) : null;
@@ -327,7 +328,7 @@ export async function transformCanvasBy(e: Editor, label: string, m: Mat3, width
   const bg = backgroundLayer(doc);
   const bp = bg && prepared.get(bg.id);
   if (bp?.pixels && !coversCanvas(m, doc, width, height))
-    bp.pixels = fillBehind(store, bp.pixels, [{ x: 0, y: 0, width, height }], hexRgb(e.background));
+    bp.pixels = fillBehind(store, bp.pixels, [{ x: 0, y: 0, width, height }], paintRgb(doc, hexRgb(e.background)));
   const sel = selectionGrid(doc, store);
   const selection = sel ? transformMaskGrid(store, sel, m, method, after) : null;
   const quickMask = doc.quickMask && transformMaskGrid(store, doc.quickMask, m, method, after);
@@ -371,15 +372,15 @@ export function trimGrid(store: TileStore, grid: TileGrid, r: IRect): TileGrid {
   const b = gridDocBounds(grid);
   if (!b) return grid;
   if (b.x >= r.x && b.y >= r.y && b.x + b.width <= r.x + r.width && b.y + b.height <= r.y + r.height) return grid;
-  return gridFromImage(store, readRGBA(store, grid, r), r.x, r.y);
+  return gridFromImage(store, readColor(store, grid, r), r.x, r.y);
 }
 export const rotateCanvas = (e: Editor, deg: number) => {
   // A whole turn changes nothing: no empty Rotate Canvas step.
   if (quarterTurns(deg) === 0) return;
   const size = rotatedCanvasSize(e.doc.width, e.doc.height, deg);
   const label = deg === 180 ? 'Rotate Canvas 180°' : deg === 90 ? 'Rotate Canvas 90° Clockwise' : deg === -90 ? 'Rotate Canvas 90° Counter Clockwise' : 'Rotate Canvas';
-  if (size.width > 8192 || size.height > 8192 || size.width * size.height > 24_000_000) {
-    e.message('The rotated canvas would exceed 8192 pixels or 24 megapixels.');
+  if (!fitsDocument(size.width, size.height)) {
+    e.message(`The rotated canvas would exceed the document limits (${sizeLimit}).`);
     return;
   }
   return transformCanvas(e, label, rotateM(deg), size.width, size.height);
@@ -444,7 +445,7 @@ export async function transformAgain(e: Editor) {
   const warpedVideo: string[] = [];
   for (const l of allLayers(roots).filter((l) => l.kind !== 'group')) {
     if (l.kind === 'adjustment' || l.kind === 'solid') continue;
-    let src: RGBA8 | undefined, rect: IRect | undefined, frame: Quad | undefined;
+    let src: ColorPixels | undefined, rect: IRect | undefined, frame: Quad | undefined;
     if (l.video && t.unitMesh) {
       warpedVideo.push(l.name);
       continue;
@@ -452,7 +453,7 @@ export async function transformAgain(e: Editor) {
     if (l.kind === 'pixel' && l.pixels) {
       rect = gridDocBounds(l.pixels) ?? undefined;
       if (rect) {
-        src = readRGBA(store, l.pixels, rect);
+        src = readColor(store, l.pixels, rect);
         frame = rectQuad(rect);
       }
     } else if (l.kind === 'image' && (!similar || t.unitMesh)) {
@@ -474,7 +475,7 @@ export async function transformAgain(e: Editor) {
     // A mesh is replayed relative to the frame of the source rectangle.
     const mesh = t.unitMesh ? meshFromUnit(t.unitMesh, rect, quad) : undefined;
     const render = (img: RGBA8) => renderFrame(img, rect!, quad, mesh, { method, exact: true, doc: e.doc });
-    const r = render(src);
+    const r = renderFrame(src, rect, quad, mesh, { method, exact: true, doc: e.doc });
     // A linked layer mask (and vector mask) follows the pixels, as in the
     // transform being repeated.
     const mask =

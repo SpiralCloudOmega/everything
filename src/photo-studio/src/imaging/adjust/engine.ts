@@ -10,12 +10,12 @@
 //   clamped to [0, 1] and sampled trilinearly at x * (size - 1).
 // - Optional `postCurves` (only when requested) are per-channel tables applied
 //   after the 3D LUT.
-import { cloneRGBA8, checkCancelled, type Mask8, type Progress, type RGBA8 } from '../types';
+import { cloneRGBA8, checkCancelled, putSample, samplesAtDepth, type DeepPixels, type Mask8, type Progress, type RGBA8 } from '../types';
 import { bakeCubeLut, type CubeLut } from './cube';
 import type { Fn1 } from './curves';
 import { planFor, type PixelFn, type Plan } from './kinds';
 import { isSpatialKind, type Adjustment } from './model';
-import { applySpatial, type SpatialContext } from './spatial';
+import { applySpatial, clarityDehazeFloat, grainFloat, type SpatialContext } from './spatial';
 import { isIdentityRelight, normalizeRelight } from '../relight/model';
 
 export type CurveTables = { rgb: Float32Array; r: Float32Array; g: Float32Array; b: Float32Array };
@@ -187,6 +187,55 @@ export function applyAdjustment(src: RGBA8, adj: Adjustment, selection?: Mask8, 
     }
   }
   return out;
+}
+
+/** Apply to a private, transferable block of native samples. Evaluate the
+ * curves themselves, not the byte lookup tables. Mix selection coverage
+ * before rounding and leave alpha and unselected samples untouched. */
+export function adjustNative(image: DeepPixels, adj: Adjustment, ctx: SpatialContext & { linear?: boolean }, cover?: Uint8Array): DeepPixels {
+  const { width, height, data } = image;
+  if (cover && cover.length !== width * height) throw new Error('Selection size does not match the image.');
+  if (adj.kind === 'relight') throw new Error('Relight requires an adjustment layer.');
+  const integer = data instanceof Uint16Array;
+  const max = integer ? 65535 : 1;
+  const { curves, pixel } = planFor(adj, ctx.linear);
+  let spatial: Float32Array | undefined;
+  if (adj.kind === 'clarity-dehaze') {
+    const side = Math.max(ctx.docWidth ?? width, ctx.docHeight ?? height);
+    spatial = clarityDehazeFloat(samplesAtDepth(data, 32), width, height, adj.params, side, integer);
+  } else if (adj.kind === 'grain') {
+    spatial = grainFloat(samplesAtDepth(data, 32), width, height, adj.params, ctx.x, ctx.y, integer);
+  } else if (!curves && !pixel) return image;
+  const maps = [curves?.r, curves?.g, curves?.b];
+  const row = new Float64Array(width * 3);
+  const result = pixel ? new Float64Array(row.length) : row;
+  for (let y = 0; y < height; y++) {
+    const start = y * width;
+    if (!spatial) {
+      for (let x = 0; x < width; x++) {
+        for (let c = 0; c < 3; c++) {
+          let v = data[(start + x) * 4 + c] / max;
+          if (curves?.rgb) v = curves.rgb(v);
+          const map = maps[c];
+          if (map) v = map(v);
+          row[x * 3 + c] = pixel ? c01(v) : v;
+        }
+      }
+      pixel?.(row, result, width);
+    }
+    for (let x = 0; x < width; x++) {
+      const k = cover ? cover[start + x] / 255 : 1;
+      if (!k) continue;
+      for (let c = 0; c < 3; c++) {
+        const i = (start + x) * 4 + c;
+        const value = (spatial ? spatial[i] : result[x * 3 + c]) * max;
+        const mixed = k === 1 ? value : data[i] + (value - data[i]) * k;
+        if (!Number.isFinite(Math.fround(mixed))) throw new Error('Adjustment exceeds the supported pixel range.');
+        putSample(data, i, mixed);
+      }
+    }
+  }
+  return image;
 }
 
 export function applyPlan(src: RGBA8, plan: Plan, selection?: Mask8, progress?: Progress): RGBA8 {

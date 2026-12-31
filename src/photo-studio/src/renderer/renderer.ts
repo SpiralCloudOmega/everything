@@ -37,7 +37,8 @@ import type { StrokeRaster } from "../engine/vector";
 import type { Rect } from "../model/document";
 import { floatCoverage } from '../model/coverage';
 import { inverseMaskMatrix, pixelMaskMatrix } from '../model/pixel-mask';
-import { TILE, gridDocBounds, intersectRect, parseKey, tileKey, type TileGrid } from '../model/tiles';
+import { TILE, gridDocBounds, intersectRect, parseKey, readColor, tileKey, type TileGrid } from '../model/tiles';
+import { sampleMax, samplesAtDepth, type ColorDepth } from '../imaging/types';
 import { packLut, type CompiledLut } from './lut-shaders';
 import { SpatialPasses, type SpatialFilter } from './spatial-pass';
 import type { AdjustmentSpec, Transform } from '../model/document';
@@ -89,11 +90,6 @@ function sourceIds(doc: PhotoDocument) {
     ]),
   );
 }
-function floatBytes(bytes: Uint8ClampedArray) {
-  const out = new Float32Array(bytes.length);
-  for (let i = 0; i < bytes.length; i++) out[i] = bytes[i] / 255;
-  return out;
-}
 function alignedExtent(b: IRect): IRect {
   const x = Math.floor(b.x / TILE) * TILE,
     y = Math.floor(b.y / TILE) * TILE;
@@ -115,7 +111,7 @@ function pixelCoverage(l: Layer, parents: Layer[], assets: Assets, x: number, y:
     const id = grid.tiles[tileKey(Math.floor(lx / TILE), Math.floor(ly / TILE))];
     if (!id) return (grid.fill ?? 0) / 255;
     const i = (((ly % TILE) + TILE) % TILE) * TILE + (((lx % TILE) + TILE) % TILE);
-    return assets.tiles.get(id)[i * grid.channels + channel] / 255;
+    return assets.tiles.samples(id)[i * grid.channels + channel] / sampleMax(grid.depth);
   };
   let value = sample(l.pixels!, 3);
   for (const item of [l, ...parents]) {
@@ -936,8 +932,8 @@ export class Renderer {
           tile = grid.tiles[k];
         const state = tile ? `${tile}:${store.version(tile)}` : '';
         if ((entry.tiles!.get(k) ?? '') === state) continue;
-        const bytes = tile ? store.get(tile) : zeroTile;
-        const data = this.floating ? floatBytes(bytes) : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const samples = tile ? store.samples(tile) : zeroTile;
+        const data = this.floating ? samplesAtDepth(samples, 32) : new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
         this.backend.write(entry.texture, tx * TILE - ext.x, ty * TILE - ext.y, TILE, TILE, data);
         if (state) entry.tiles!.set(k, state);
         else entry.tiles!.delete(k);
@@ -1116,9 +1112,27 @@ export class Renderer {
     nested = true,
   ): Promise<Texture> {
     const back = this.target(doc.width, doc.height);
+    // A plain photo at 1:1 needs neither a backdrop nor a full-canvas blend
+    // pass. At 48 MP this avoids a second 192 MB (float: 768 MB) target.
+    if (!nested && layers.length === 1 && this.copyPhoto(layers[0], doc, assets, back)) return back;
     this.backend.clear(back);
     const next = this.target(doc.width, doc.height);
     return (await this.compositeInto(layers, doc, assets, back, next, nested))[0];
+  }
+  private copyPhoto(l: Layer, doc: PhotoDocument, assets: Assets, target: Texture) {
+    if (l.kind !== 'pixel' || !l.pixels || !l.visible || l.opacity !== 1 || (l.fillOpacity ?? 1) !== 1 ||
+        l.blend !== 'normal' || l.blending || l.clipped || l.style || hasMask(l) || l.maskGrid || l.vectorMask ||
+        Object.values(l.filters).some(Boolean)) return false;
+    const b = gridDocBounds(l.pixels), t = l.transform;
+    if (!b || b.x !== 0 || b.y !== 0 || b.width !== doc.width || b.height !== doc.height ||
+        t.x !== 0 || t.y !== 0 || t.width !== b.width || t.height !== b.height || t.rotation !== 0) return false;
+    if (Object.values(l.pixels.tiles).some((id) => assets.tiles.hasHiddenColor(id))) return false;
+    const pixel = this.pixelSource(l, l.pixels, assets);
+    if (!pixel) return false;
+    return this.backend.copy(target, [{
+      source: pixel.texture, sx: -pixel.extent.x, sy: -pixel.extent.y, dx: 0, dy: 0,
+      width: doc.width, height: doc.height,
+    }]);
   }
   // A copy of a document-sized texture from the pool.
   private copyOf(t: Texture) {
@@ -1858,8 +1872,16 @@ export class Renderer {
       this.backend.destroy(target);
     }
   }
-  async rawSourcePixels(l: Layer, assets: Assets) {
+  async rawSourcePixels(l: Layer, assets: Assets, depth: ColorDepth = this.document?.bitsPerChannel ?? 8) {
     await this.idle;
+    if (l.kind === 'pixel' && l.pixels) {
+      const b = gridDocBounds(l.pixels);
+      if (!b) throw new Error('The pixel layer is empty.');
+      const pixels = readColor(assets.tiles, l.pixels, b);
+      const samples = samplesAtDepth(pixels.data, depth);
+      const data = samples instanceof Uint8ClampedArray ? new Uint8Array(samples.buffer, samples.byteOffset, samples.length) : samples;
+      return { width: b.width, height: b.height, data };
+    }
     if (l.kind === "vector") return this.vectorPixels(l, assets, this.floating);
     const source = await this.source(l, assets);
     return {

@@ -19,7 +19,7 @@
 // and a few view settings (PRIVATE_DOC) are each person's own and never shared.
 import * as Y from 'yjs';
 import { allLayers, type Layer, type PhotoDocument } from '../model/document';
-import { computeBounds, type TileGrid } from '../model/tiles';
+import { computeBounds, tileBytes, type TileGrid } from '../model/tiles';
 import { syncPixelTransform } from '../model/pixel-layer';
 import type { Assets } from '../model/assets';
 import type { TileIndex } from './tile-index';
@@ -53,7 +53,10 @@ export const GRID_KEYS = ['pixels', 'maskGrid', 'liveSource', 'liveMask'] as con
 const GRID_SET = new Set<string>(GRID_KEYS);
 const CHUNK = 4 * 1024 * 1024;
 
-type GridMeta = { channels: 1 | 4; x: number; y: number; fill?: number };
+type GridMeta = Pick<TileGrid, 'channels' | 'depth' | 'x' | 'y' | 'fill'>;
+const gridMeta = (g: TileGrid): GridMeta => ({
+  channels: g.channels, x: g.x, y: g.y, ...(g.depth ? { depth: g.depth } : {}), ...(g.fill ? { fill: g.fill } : {}),
+});
 type GridRef = GridMeta & { $grid: 1; tiles: Record<string, string> };
 export type AssetRef = { type: string; size: number; chunks: string[] };
 
@@ -146,7 +149,7 @@ export class SharedProject {
   private gridRef(g: TileGrid): GridRef {
     const tiles: Record<string, string> = {};
     for (const [k, id] of Object.entries(g.tiles)) tiles[k] = this.tileHash(id);
-    return { $grid: 1, channels: g.channels, x: g.x, y: g.y, ...(g.fill ? { fill: g.fill } : {}), tiles };
+    return { $grid: 1, ...gridMeta(g), tiles };
   }
 
   /** Write the change from `before` to `after` (one editor step). Assets
@@ -246,9 +249,9 @@ export class SharedProject {
       }
       return;
     }
-    const meta: GridMeta = { channels: next.channels, x: next.x, y: next.y, ...(next.fill ? { fill: next.fill } : {}) };
+    const meta = gridMeta(next);
     let tiles = entry.get('t:' + key);
-    const fresh = !prev || !(tiles instanceof Y.Map) || prev.channels !== next.channels;
+    const fresh = !prev || !(tiles instanceof Y.Map) || prev.channels !== next.channels || prev.depth !== next.depth;
     if (fresh || !same(entry.get('g:' + key), meta)) entry.set('g:' + key, meta);
     if (fresh) {
       tiles = new Y.Map<string>();
@@ -308,14 +311,21 @@ export class SharedProject {
   private resolveGrid(meta: GridMeta, hashes: Record<string, string> | Iterable<[string, string]>): TileGrid {
     if (!meta || (meta.channels !== 1 && meta.channels !== 4) || !Number.isFinite(meta.x) || !Number.isFinite(meta.y)) throw new Error('Invalid shared tile grid.');
     const grid: TileGrid = { channels: meta.channels, x: meta.x, y: meta.y, tiles: {}, bounds: null };
+    if (meta.depth !== undefined) {
+      if (meta.channels !== 4 || (meta.depth !== 16 && meta.depth !== 32)) throw new Error('Invalid shared tile depth.');
+      grid.depth = meta.depth;
+    }
     if (meta.channels === 1 && Number.isInteger(meta.fill) && meta.fill! > 0 && meta.fill! <= 255) grid.fill = meta.fill;
     const entries = Symbol.iterator in Object(hashes) ? (hashes as Iterable<[string, string]>) : Object.entries(hashes);
     for (const [k, h] of entries) {
       if (!/^-?\d{1,6},-?\d{1,6}$/.test(k)) throw new Error('Invalid shared tile key.');
       const id = typeof h === 'string' ? this.tiles.tileFor(h) : undefined;
       // A tile still downloading is left out; the projection is redone once it arrives.
-      if (id) grid.tiles[k] = id;
-      else this.incomplete = true;
+      if (!id) this.incomplete = true;
+      else {
+        if (this.tiles.store.samples(id).byteLength !== tileBytes(grid.channels, grid.depth)) throw new Error('Invalid shared tile size.');
+        grid.tiles[k] = id;
+      }
     }
     grid.bounds = computeBounds(this.tiles.store, grid);
     return grid;

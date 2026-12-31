@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { makeRgbProfile } from '../color-fixtures';
 import { linearSrgbProfile } from '../../src/color/profile';
-import { canvasClick, downloadFrom, menu, openFiles, tool } from './helpers';
+import { canvasClick, downloadFrom, idle, menu, openFiles, redo, run, tool, undo } from './helpers';
 
 test.beforeEach(async ({ page }) => {
   await page.route('https://js.puter.com/**', (route) =>
@@ -13,6 +13,101 @@ test.beforeEach(async ({ page }) => {
   );
   await page.goto('/');
   await expect(page.locator('#engine-status')).toHaveText(/WebGPU|WebGL2/);
+});
+
+for (const depth of [16, 32] as const) {
+  test(`${depth}-bit painting, adjustments and project and PSD exports keep native values`, async ({ page }) => {
+    await page.evaluate(async (depth) => {
+      const { openFile } = await import('/src/features/files/open.ts');
+      const { encodePng } = await import('/src/features/files/png.ts');
+      const { writeHighDepthPsd } = await import('/src/model/psd-high-depth.ts');
+      const e = window.photoStudio;
+      const width = 48, height = 32;
+      const data = depth === 16 ? new Uint16Array(width * height * 4) : new Float32Array(width * height * 4);
+      for (let i = 0; i < data.length; i += 4)
+        data.set(depth === 16 ? [1002, 2048, 32766, 65535] : [3.25, -0.125, 0.123456, 1], i);
+      const imageData = { width, height, data };
+      const file = depth === 16
+        ? new Blob([encodePng({ width, height, data: new Uint16Array(data), channels: 4 })])
+        : new Blob([writeHighDepthPsd({ width, height, bitsPerChannel: 32, imageData, children: [{ name: 'HDR', imageData }] })]);
+      await openFile(e, file, depth === 16 ? 'source.png' : 'source.psd');
+      e.selected = e.doc.layers[0].id;
+      e.preferences.psdCompatibility = 'always';
+      e.update();
+    }, depth);
+    await idle(page);
+    await tool(page, 'Pencil Tool');
+    await page.evaluate(async () => {
+      const { brushFor } = await import('/src/features/paint.ts');
+      const e = window.photoStudio;
+      Object.assign(brushFor(e.tool), { opacity: 0.5, size: 5, smoothing: 0 });
+      e.setForeground('#000000');
+    });
+    await canvasClick(page, 12.5, 10.5);
+    const original = depth === 16 ? [1002, 2048, 32766, 65535] : [3.25, -0.125, Math.fround(0.123456), 1];
+    const painted = original.map((v, i) => i === 3 ? v : v / 2);
+    const read = () => page.evaluate(async () => {
+      const { readColor } = await import('/src/model/tiles.ts');
+      const e = window.photoStudio;
+      const pixel = (x: number) => Array.from(readColor(e.assets.tiles, e.layer!.pixels!, { x, y: 10, width: 1, height: 1 }).data);
+      return [pixel(12), pixel(25)];
+    });
+    expect(await read()).toEqual([painted, original]);
+    await undo(page);
+    expect(await read()).toEqual([original, original]);
+    await redo(page);
+    expect(await read()).toEqual([painted, original]);
+    await run(page, 'adjust.invert');
+    const edited = painted.map((v, i) => i === 3 ? v : Math.fround((depth === 16 ? 65535 : 1) - v));
+    expect((await read())[0]).toEqual(edited);
+    const saved = await page.evaluate(async (depth) => {
+      const { serialize, deserialize } = await import('/src/model/serialization.ts');
+      const { readColor } = await import('/src/model/tiles.ts');
+      const { buildPsd } = await import('/src/features/files/psd-export.ts');
+      const { openPsd } = await import('/src/model/psd.ts');
+      const e = window.photoStudio;
+      const project = await deserialize(await serialize(e.doc, e.assets));
+      const psd = await openPsd((await buildPsd(e))!.blob, 'edited.psd', e.engine);
+      const i = (10 * e.doc.width + 12) * 4;
+      const at = (d: ArrayLike<number>) => Array.from(d).slice(i, i + 4);
+      try {
+        const pixels = readColor(project.assets.tiles, project.document.layers[0].pixels!, { x: 12, y: 10, width: 1, height: 1 });
+        const layer = psd.assets.raster(psd.document.layers[0].asset!)!;
+        const raw = await e.renderer.documentPixels(e.doc, e.assets);
+        const composite = at(raw).map((v) => depth === 16 ? Math.round(v * 65535) : v);
+        return { project: [...pixels.data], layer: at(layer.data), composite, depth: psd.document.bitsPerChannel };
+      } finally {
+        project.assets.clear();
+        psd.assets.clear();
+      }
+    }, depth);
+    expect(saved).toEqual({ project: edited, layer: edited, composite: edited, depth });
+  });
+}
+
+test('new 32-bit RGB documents preserve fractional coverage until explicitly converted', async ({ page }) => {
+  await page.getByRole('button', { name: 'New document', exact: true }).click();
+  const dialog = page.locator('dialog.newdoc-window');
+  await dialog.getByLabel('Width (px)').fill('100');
+  await dialog.getByLabel('Height (px)').fill('80');
+  await dialog.getByLabel('Bit depth').selectOption('32');
+  await dialog.getByLabel('Background contents').selectOption('transparent');
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+  await idle(page);
+  await run(page, 'edit.fill', { params: { contents: 'white', opacity: 50 } });
+  const pixel = () => page.evaluate(async () => {
+    const e = window.photoStudio;
+    const p = await e.renderer.documentPixels(e.doc, e.assets, { x: 0, y: 0, width: 1, height: 1 });
+    return [e.doc.bitsPerChannel ?? 8, p[3]];
+  });
+  expect(await pixel()).toEqual([32, 0.5]);
+  await run(page, 'filter.convert-live');
+  await expect(page.locator('#status')).toContainText('8 Bits/Channel');
+  expect(await pixel()).toEqual([32, 0.5]);
+  await run(page, 'image.depth-8');
+  expect(await pixel()).toEqual([8, 128]);
+  await undo(page);
+  expect(await pixel()).toEqual([32, 0.5]);
 });
 
 test('HDR display clips to the screen gamut before premultiplying alpha', async ({

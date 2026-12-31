@@ -69,7 +69,7 @@ export function installColor(e: Editor) {
         if (e.doc.bitsPerChannel === depth) return;
         e.message(
           (e.doc.bitsPerChannel ?? 8) === 8
-            ? `Converting to ${depth} bits/channel is not supported: pixel layers store 8-bit tiles. High-depth editing is available for imported ${depth}-bit documents.`
+            ? `To work at ${depth} bits/channel, create a new RGB document at that depth or open a ${depth}-bit file.`
             : `Converting between 16 and 32 bits/channel is not supported. Use 8 Bits/Channel to flatten the depth.`,
         );
       },

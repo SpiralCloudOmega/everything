@@ -1,7 +1,7 @@
 // Main-thread side of the adjustment worker. Falls back to running on the
 // main thread when module workers are unavailable (e.g. some test setups).
-import { adjustmentOperations, applyAdjustment, histograms, type Adjustment, type Histograms, type SpatialContext } from '../../imaging/adjust';
-import type { Mask8, OperationContext, ParamValues, RGBA8 } from '../../imaging/types';
+import { adjustNative, adjustmentOperations, applyAdjustment, histograms, type Adjustment, type Histograms, type SpatialContext } from '../../imaging/adjust';
+import type { DeepPixels, Mask8, OperationContext, ParamValues, RGBA8 } from '../../imaging/types';
 import type { AdjustJob, AdjustReply } from './worker';
 
 
@@ -9,7 +9,7 @@ type Job = { type: 'adjust'; adjustment: Adjustment; ctx?: SpatialContext } | { 
 let worker: Worker | undefined;
 let failed = false;
 let next = 1;
-const waiting = new Map<number, { resolve: (img: RGBA8) => void; reject: (e: Error) => void; hist?: (h: Histograms) => void }>();
+const waiting = new Map<number, { resolve?: (img: RGBA8) => void; reject: (e: Error) => void; hist?: (h: Histograms) => void; native?: (img: DeepPixels) => void }>();
 export let lastWorkerMs = 0;
 
 function getWorker() {
@@ -22,7 +22,8 @@ function getWorker() {
       waiting.delete(ev.data.id);
       if (ev.data.ms !== undefined) lastWorkerMs = ev.data.ms;
       if (ev.data.hist && w.hist) w.hist(ev.data.hist);
-      else if (ev.data.image) w.resolve(ev.data.image);
+      else if (ev.data.native && w.native) w.native(ev.data.native);
+      else if (ev.data.image && w.resolve) w.resolve(ev.data.image);
       else w.reject(new Error(ev.data.error ?? 'Adjustment failed.'));
     };
     worker.onerror = (ev) => {
@@ -64,12 +65,21 @@ export function histogramsInWorker(image: RGBA8, selection?: Mask8): Promise<His
   const id = next++;
   const copy: RGBA8 = { width: image.width, height: image.height, data: new Uint8ClampedArray(image.data) };
   return new Promise((resolve, reject) => {
-    waiting.set(id, { resolve: () => reject(new Error('Expected histograms.')), reject, hist: resolve });
+    waiting.set(id, { reject, hist: resolve });
     w.postMessage({ type: 'histograms', id, image: copy, selection } as AdjustJob, [copy.data.buffer]);
   });
 }
 
 // `ctx` places the image in the document (spatial kinds: grain position, effect radius).
+export function adjustNativeInWorker(image: DeepPixels, adjustment: Adjustment, ctx: SpatialContext & { linear?: boolean }, cover?: Uint8Array): Promise<DeepPixels> {
+  const w = getWorker();
+  if (!w) return Promise.resolve(adjustNative(image, adjustment, ctx, cover));
+  const id = next++;
+  return new Promise((resolve, reject) => {
+    waiting.set(id, { reject, native: resolve });
+    w.postMessage({ id, type: 'native', image, adjustment, ctx, cover } satisfies AdjustJob, [image.data.buffer]);
+  });
+}
 export const adjustInWorker = (image: RGBA8, adjustment: Adjustment, ctx?: SpatialContext) => run({ type: 'adjust', adjustment, ctx }, image);
 export const operationInWorker = (image: RGBA8, operation: string, values: ParamValues, context: OperationContext) =>
   run({ type: 'operation', operation, values, context }, image);

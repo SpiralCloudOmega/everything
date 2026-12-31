@@ -13,14 +13,14 @@ import { layerLock } from '../../model/locks';
 import { carryMask, clearToPixelLayer, setLayerPixels, setLivePixels } from '../../model/pixel-layer';
 import { transformVideo } from '../../model/video-layer';
 import { mapMaskPoints } from '../../model/paths';
-import { gridDocBounds, gridFromImage, gridTileIds, readMask, readRGBA, type TileGrid } from '../../model/tiles';
+import { emptyGrid, gridDocBounds, gridFromImage, gridTileIds, readColor, readMask, readRGBA, type TileGrid } from '../../model/tiles';
 import { tileHolders } from '../../app/session';
-import { hexRgb } from '../pixels';
+import { hexRgb, paintRgb } from '../pixels';
 import { dropFloat, floatingDocument, floatPart, liftSelection, type FloatingPixels } from './float';
 import { applySelection, maskGrid, selectionBounds, selectionGrid } from '../../model/selection';
 import { snapTargets, snapTranslation } from '../../model/transform';
 import { snapOptions } from '../view-extras';
-import type { IRect, RGBA8 } from '../../imaging/types';
+import { sampleDepth, sampleMax, type ColorPixels, type IRect, type RGBA8 } from '../../imaging/types';
 import { resize } from '../../imaging/filters/resample';
 import { applyMat3, homography, mat3Invert, type Mat3, type Point } from '../../imaging/filters/warp';
 import type { Interp } from '../../imaging/filters/sampling';
@@ -98,8 +98,8 @@ export { replaceLayer } from './replace';
 export class TransformSession {
   readonly base: PhotoDocument;
   readonly rect: IRect;
-  private source?: RGBA8;
-  private small?: RGBA8;
+  private source?: ColorPixels;
+  private small?: ColorPixels;
   quad: Quad;
   mesh?: MeshGrid;
   params: AffineParams;
@@ -143,7 +143,7 @@ export class TransformSession {
     rect: IRect,
     quad: Quad,
     mode: Mode,
-    source?: RGBA8,
+    source?: ColorPixels,
   ) {
     this.base = e.doc;
     this.rect = rect;
@@ -169,7 +169,7 @@ export class TransformSession {
     if (f) ids.push(...Object.values(f.remaining.tiles), ...Object.values(this.floatGrid?.tiles ?? {}));
     return ids;
   }
-  setSource(src: RGBA8) {
+  setSource(src: ColorPixels) {
     this.source = src;
     // Interactive previews sample a reduced copy; 1400 px keeps drags smooth.
     const f = Math.min(1, 1400 / Math.max(src.width, src.height));
@@ -310,7 +310,9 @@ export class TransformSession {
     if (this.target.layerKind === 'image') {
       // Embedded objects keep their content: the frame is stored and the
       // layer draws a render of the content through it.
-      return commitFrame(this.e, this.target.id, quad, mesh, label, result);
+      const cached = result && result.image.data instanceof Uint8ClampedArray
+        ? { ...result, image: { ...result.image, data: result.image.data } } : undefined;
+      return commitFrame(this.e, this.target.id, quad, mesh, label, cached);
     }
     const id = this.target.id;
     // Every frame of a video layer follows its transform; a mesh warp cannot.
@@ -319,7 +321,7 @@ export class TransformSession {
       this.e.message('Video layers cannot be warped; rasterize the video layer first.');
       return;
     }
-    const grid = result ? gridFromImage(store, result.image, result.rect.x, result.rect.y) : gridFromImage(store, { width: 1, height: 1, data: new Uint8ClampedArray(4) });
+    const grid = result ? gridFromImage(store, result.image, result.rect.x, result.rect.y) : emptyGrid(4, 0, 0, sampleDepth(this.source.data));
     const mask = this.target.mask;
     // A linked layer mask and vector mask follow the content.
     const before = findLayer(this.base.layers, id);
@@ -840,7 +842,9 @@ export class TransformSession {
     if (area > budget) s *= Math.sqrt(budget / area);
     return Math.max(s, 0.02);
   }
-  private render(src: RGBA8, scale: number, method: Interp, exact: boolean, draft = false) {
+  private render(src: RGBA8, scale: number, method: Interp, exact: boolean, draft?: boolean): { image: RGBA8; rect: IRect } | undefined;
+  private render(src: ColorPixels, scale: number, method: Interp, exact: boolean, draft?: boolean): { image: ColorPixels; rect: IRect } | undefined;
+  private render(src: ColorPixels, scale: number, method: Interp, exact: boolean, draft = false) {
     return renderFrame(src, this.rect, this.quad, this.mesh, { scale, method, exact, doc: this.base, draft });
   }
   private retire() {
@@ -1102,9 +1106,10 @@ export class TransformSession {
 }
 
 // ----- Helpers -----
-function opaque(img: RGBA8) {
+function opaque(img: ColorPixels) {
   const d = img.data;
-  for (let i = 3; i < d.length; i += 4) if (d[i] !== 255) return false;
+  const max = sampleMax(sampleDepth(d));
+  for (let i = 3; i < d.length; i += 4) if (d[i] !== max) return false;
   return true;
 }
 const round = (v: number) => Math.round(v * 100) / 100;
@@ -1263,7 +1268,7 @@ export function toPixelLayer(l: Layer, mask: TileGrid | null | undefined) {
   }
 }
 let tintCanvas: HTMLCanvasElement | undefined;
-function tintedURL(img: RGBA8) {
+function tintedURL(img: ColorPixels) {
   tintCanvas ??= document.createElement('canvas');
   tintCanvas.width = img.width;
   tintCanvas.height = img.height;
@@ -1324,7 +1329,7 @@ export function startSession(e: Editor, opts: StartOptions): TransformSession | 
   // transformed on their own (a pixel edit: the layer itself stays in place).
   const float =
     l.kind === 'pixel' && !opts.quad
-      ? liftSelection(e.doc, store, l, { preserveAlpha: !!l.background || layerLock(e.doc.layers, l.id, 'transparency'), background: hexRgb(e.background) })
+      ? liftSelection(e.doc, store, l, { preserveAlpha: !!l.background || layerLock(e.doc.layers, l.id, 'transparency'), background: paintRgb(e.doc, hexRgb(e.background)) })
       : undefined;
   if (float === null) {
     e.message('The selected area is empty. Select some of the layer’s pixels to transform them.');
@@ -1347,7 +1352,7 @@ export function startSession(e: Editor, opts: StartOptions): TransformSession | 
     }
     // A selection that holds all of the content (no lift was needed) turns with it.
     const held = !opts.quad && (e.doc.selection || e.doc.selectionMask) ? (selectionGrid(e.doc, store) ?? undefined) : undefined;
-    const s = new TransformSession(e, { kind: 'layer', id: l.id, layerKind: 'pixel', selection: held }, b, opts.quad ?? rectQuad(b), opts.mode, readRGBA(store, l.pixels!, b));
+    const s = new TransformSession(e, { kind: 'layer', id: l.id, layerKind: 'pixel', selection: held }, b, opts.quad ?? rectQuad(b), opts.mode, readColor(store, l.pixels!, b));
     s.begin();
     return s;
   }

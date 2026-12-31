@@ -1,6 +1,6 @@
 // Pure geometry for transform sessions, canvas operations and the sizing
 // dialogs. No DOM: everything here is unit tested in Node.
-import type { IRect, Mask8, RGBA8 } from '../../imaging/types';
+import { pixelBuffer, sampleDepth, sampleMax, type ColorPixels, type IRect, type Mask8, type RGBA8 } from '../../imaging/types';
 import { applyMat3, homography, mat3Invert, mat3Multiply, type Mat3, type Point } from '../../imaging/filters/warp';
 import type { Interp } from '../../imaging/filters/sampling';
 import { meshKnots, type MeshGrid } from '../../imaging/filters/mesh';
@@ -474,7 +474,7 @@ export function samplerInterp(choice: string | undefined): Interp {
 
 // ----- Exact pixel rearrangements -----
 /** Rotate by quarter turns clockwise (k mod 4), without resampling. */
-export function rotate90<T extends RGBA8 | Mask8>(img: T, k: number): T {
+export function rotate90<T extends ColorPixels | Mask8>(img: T, k: number): T {
   k = ((k % 4) + 4) % 4;
   const w = img.width,
     h = img.height;
@@ -482,36 +482,41 @@ export function rotate90<T extends RGBA8 | Mask8>(img: T, k: number): T {
   const ow = k % 2 ? h : w,
     oh = k % 2 ? w : h;
   if (ch === 4) {
-    const out = new Uint8ClampedArray(w * h * 4);
-    const src = new Uint32Array(img.data.buffer, img.data.byteOffset, w * h),
-      dst = new Uint32Array(out.buffer);
-    rearrange(src, dst, w, h, ow, k);
+    const out = pixelBuffer(w * h * 4, sampleDepth(img.data));
+    if (img.data.BYTES_PER_ELEMENT === 1)
+      rearrange(new Uint32Array(img.data.buffer, img.data.byteOffset, w * h), new Uint32Array(out.buffer), w, h, ow, k);
+    else rearrange(img.data, out, w, h, ow, k, 4);
     return { width: ow, height: oh, data: out } as T;
   }
   const out = new Uint8Array(w * h);
   rearrange(img.data as Uint8Array, out, w, h, ow, k);
   return { width: ow, height: oh, data: out } as T;
 }
-function rearrange(src: ArrayLike<number>, dst: { [i: number]: number }, w: number, h: number, ow: number, k: number) {
+function rearrange(src: ArrayLike<number>, dst: { [i: number]: number }, w: number, h: number, ow: number, k: number, stride = 1) {
   for (let y = 0; y < h; y++) {
     const row = y * w;
     for (let x = 0; x < w; x++) {
       // Destination of source (x, y) for k clockwise quarter turns.
       const dx = k === 0 ? x : k === 1 ? h - 1 - y : k === 2 ? w - 1 - x : y;
       const dy = k === 0 ? y : k === 1 ? x : k === 2 ? h - 1 - y : w - 1 - x;
-      dst[dy * ow + dx] = src[row + x];
+      for (let c = 0; c < stride; c++) dst[(dy * ow + dx) * stride + c] = src[(row + x) * stride + c];
     }
   }
 }
-export function flip<T extends RGBA8 | Mask8>(img: T, horizontal: boolean): T {
+export function flip<T extends ColorPixels | Mask8>(img: T, horizontal: boolean): T {
   const w = img.width,
     h = img.height,
     ch = img.data.length / (w * h);
-  const src = ch === 4 ? new Uint32Array(img.data.buffer, img.data.byteOffset, w * h) : (img.data as Uint8Array);
-  const data = ch === 4 ? new Uint8ClampedArray(w * h * 4) : new Uint8Array(w * h);
-  const dst = ch === 4 ? new Uint32Array(data.buffer) : (data as Uint8Array);
+  const packed = ch === 4 && img.data.BYTES_PER_ELEMENT === 1;
+  const stride = packed ? 1 : ch;
+  const src = packed ? new Uint32Array(img.data.buffer, img.data.byteOffset, w * h) : img.data;
+  const data = ch === 4 ? pixelBuffer(w * h * 4, sampleDepth(img.data)) : new Uint8Array(w * h);
+  const dst = packed ? new Uint32Array(data.buffer) : data;
   for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) dst[y * w + x] = horizontal ? src[y * w + (w - 1 - x)] : src[(h - 1 - y) * w + x];
+    for (let x = 0; x < w; x++) {
+      const from = horizontal ? y * w + (w - 1 - x) : (h - 1 - y) * w + x;
+      for (let c = 0; c < stride; c++) dst[(y * w + x) * stride + c] = src[from * stride + c];
+    }
   return { width: w, height: h, data } as T;
 }
 /** Quarter turns of a rotation in degrees, or null if it is not a multiple of 90. */
@@ -645,8 +650,9 @@ export function rgbaFromMask(m: Mask8): RGBA8 {
   }
   return { width: m.width, height: m.height, data };
 }
-export function maskFromRGBA(img: RGBA8): Mask8 {
+export function maskFromRGBA(img: ColorPixels): Mask8 {
   const data = new Uint8Array(img.width * img.height);
-  for (let i = 0; i < data.length; i++) data[i] = img.data[i * 4 + 3];
+  const scale = 255 / sampleMax(sampleDepth(img.data));
+  for (let i = 0; i < data.length; i++) data[i] = Math.round(img.data[i * 4 + 3] * scale);
   return { width: img.width, height: img.height, data };
 }

@@ -10,6 +10,34 @@ export type RGBA8 = { width: number; height: number; data: Uint8ClampedArray };
 export type Mask8 = { width: number; height: number; data: Uint8Array };
 // Float RGBA for high-precision intermediates (32-bit documents, HDR math).
 export type RGBAF = { width: number; height: number; data: Float32Array };
+export type ColorDepth = 8 | 16 | 32;
+export type ColorData = Uint8ClampedArray | Uint16Array | Float32Array;
+export type ColorPixels = { width: number; height: number; data: ColorData };
+export type DeepPixels = { width: number; height: number; data: Uint16Array | Float32Array };
+export const sampleMax = (depth: ColorDepth = 8) => depth === 16 ? 65535 : depth === 32 ? 1 : 255;
+export const sampleDepth = (data: ArrayLike<number>): ColorDepth => data instanceof Uint16Array ? 16 : data instanceof Float32Array ? 32 : 8;
+export const pixelBuffer = (length: number, depth: ColorDepth = 8) =>
+  depth === 16 ? new Uint16Array(length) : depth === 32 ? new Float32Array(length) : new Uint8ClampedArray(length);
+
+// Uint16Array truncates and wraps on assignment, unlike Uint8ClampedArray.
+export function putSample(data: ColorData, i: number, value: number) {
+  data[i] = data instanceof Uint16Array ? Math.round(Math.min(65535, Math.max(0, value))) : value;
+}
+
+/** Change sample representation, not color space. Float RGB may be outside [0, 1]. */
+export function samplesAtDepth(data: ColorData, depth: 8): Uint8ClampedArray;
+export function samplesAtDepth(data: ColorData, depth: 16): Uint16Array;
+export function samplesAtDepth(data: ColorData, depth: 32): Float32Array;
+export function samplesAtDepth(data: ColorData, depth: ColorDepth): ColorData;
+export function samplesAtDepth(data: ColorData, depth: ColorDepth): ColorData {
+  const source = sampleDepth(data);
+  if (source === depth) return data;
+  const out = pixelBuffer(data.length, depth);
+  const scale = sampleMax(depth) / sampleMax(source);
+  for (let i = 0; i < data.length; i++) putSample(out, i, data[i] * scale);
+  return out;
+}
+
 export type IRect = { x: number; y: number; width: number; height: number };
 // Long operations report progress in [0, 1] and poll `cancelled` between rows
 // or iterations so the UI can stay responsive and abort them.

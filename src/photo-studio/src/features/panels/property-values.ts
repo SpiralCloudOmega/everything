@@ -2,6 +2,7 @@
 // numbers with optional units and simple arithmetic, linked width and height,
 // angles and canvas resizes. Pure functions, so the rules are unit tested.
 import { fromPixels, toPixels, type LengthUnit } from '../transform/math';
+import { MAX_PIXELS, MAX_SIDE } from '../../imaging/dimensions';
 
 export const UNIT_SUFFIX: Record<LengthUnit, string> = {
   px: 'px',
@@ -166,14 +167,13 @@ export function normalizeAngle(deg: number): number {
   return Object.is(a, -0) ? 0 : a;
 }
 
-export const MAX_SIDE = 8192,
-  MAX_PIXELS = 24_000_000;
+export { MAX_SIDE, MAX_PIXELS };
 /** Why a document size cannot be used, or undefined when it can. */
 export function canvasSizeProblem(w: number, h: number): string | undefined {
   if (!Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1)
     return 'Use a width and height of at least 1 pixel.';
   if (w > MAX_SIDE || h > MAX_SIDE) return `Use at most ${MAX_SIDE} pixels per side.`;
-  if (w * h > MAX_PIXELS) return 'Use at most 24 megapixels.';
+  if (w * h > MAX_PIXELS) return `Use at most ${MAX_PIXELS / 1e6} megapixels.`;
 }
 
 /** Canvas size for a changed width or height of the document (whole pixels),

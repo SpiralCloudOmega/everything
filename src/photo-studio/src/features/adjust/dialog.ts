@@ -24,6 +24,7 @@ import { recordStep } from '../filters/record';
 import { kindEditors } from './editors';
 import { cancelPick, picking, pickPoint, sampleAt, type SourceImage } from './source';
 import { adjustInWorker, histogramsInWorker, operationInWorker } from './worker-client';
+import { adjustedGrid, adjustLayer } from './apply';
 import { h, slider, checkbox, select } from './ui';
 import { svg } from '../../app/icons';
 import { noteDialogCancelled } from '../action-settings';
@@ -242,7 +243,7 @@ const sourceFor = (src: TargetPixels): (() => Promise<SourceImage>) => {
 // ----- Adjustment kind dialogs -----
 
 export async function adjustmentDialog<K extends AdjustmentKind>(e: Editor, kind: K, initial?: AdjustmentParamsMap[K]) {
-  const target = await pixelTarget(e, { create: false });
+  const target = await pixelTarget(e, { create: false, native: true });
   if (!target) return;
   const src = readTarget(e, target);
   if (!src) return e.message('The layer is empty.');
@@ -259,6 +260,7 @@ export async function adjustmentDialog<K extends AdjustmentKind>(e: Editor, kind
   const styled = target.kind === 'pixels' && !!activeLayerStyle(target.layer);
   const gpu =
     target.kind === 'pixels' &&
+    !target.grid.depth &&
     !target.layer.clipped &&
     !styled &&
     !(masked && isSpatialKind(kind));
@@ -298,11 +300,18 @@ export async function adjustmentDialog<K extends AdjustmentKind>(e: Editor, kind
     const adj = structuredClone(adjustment());
     schedule(async () => {
       shell.status.textContent = 'Rendering…';
-      const out = await adjustInWorker(src.image, adj, placement(src.area));
-      if (!shell.dialog.isConnected) return;
+      let grid: TileGrid;
+      try {
+        grid = target.grid.depth
+          ? await adjustedGrid(e, target.grid, src.area, adj, src.cover)
+          : resultGrid(e, target, src, await adjustInWorker(src.image, adj, placement(src.area)));
+      } catch (error) {
+        shell.status.textContent = error instanceof Error ? error.message : String(error);
+        return;
+      }
       shell.status.textContent = '';
-      if (!shell.preview.checked) return;
-      const doc = previewTarget(e, target, tiles.show(resultGrid(e, target, src, out)));
+      if (!shell.dialog.isConnected || !shell.preview.checked) return tiles.discard(grid);
+      const doc = previewTarget(e, target, tiles.show(grid));
       e.overlay();
       e.preview(doc);
     });
@@ -324,14 +333,14 @@ export async function adjustmentDialog<K extends AdjustmentKind>(e: Editor, kind
   if (!ok) return noteDialogCancelled();
   rememberLast(kind, host.params);
   const adj = structuredClone(adjustment());
-  await applyToLayer(e, label, (image, rect) => adjustInWorker(image, adj, placement(rect)));
+  await adjustLayer(e, label, adj);
   recordStep(e, `adjust.${kind}`, { params: structuredClone(adj.params) });
 }
 /** Apply an adjustment with given settings, without its dialog (actions, scripts). */
 export async function applyAdjustment(e: Editor, kind: AdjustmentKind, params: Record<string, unknown>) {
   const adj = specAdjustment({ kind, params });
   if (!adj) return;
-  await applyToLayer(e, ADJUSTMENT_LABELS[kind], (image, rect) => adjustInWorker(image, adj, { x: rect.x, y: rect.y, docWidth: e.doc.width, docHeight: e.doc.height }));
+  await adjustLayer(e, ADJUSTMENT_LABELS[kind], adj);
 }
 
 // ----- Parameter dialogs (operations that are not adjustment kinds) -----

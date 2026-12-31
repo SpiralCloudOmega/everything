@@ -6,8 +6,8 @@
 // Rendering tessellates the surface into small triangles, scan-converts them to
 // build an inverse map (destination pixel -> source point) and then samples
 // the source once per pixel, so any fold-overs simply draw last-wins.
-import type { IRect, Progress, RGBA8 } from '../types';
-import { checkCancelled, rgba8 } from '../types';
+import type { ColorPixels, IRect, Progress, RGBA8 } from '../types';
+import { checkCancelled, pixelBuffer, putSample, sampleDepth } from '../types';
 import { resize } from './resample';
 import { type Interp, samplerFor } from './sampling';
 
@@ -147,12 +147,14 @@ export function evalMesh(g: MeshGrid, u: number, v: number, out: Float64Array = 
 // `draft` skips prefiltering for previews redrawn while the pointer moves.
 export type MeshWarpOptions = { progress?: Progress; clip?: IRect; draft?: boolean };
 
+export function meshWarp(src: RGBA8, grid: MeshGrid, method?: Interp, opts?: MeshWarpOptions): MeshWarpResult;
+export function meshWarp(src: ColorPixels, grid: MeshGrid, method?: Interp, opts?: MeshWarpOptions): { image: ColorPixels; rect: IRect };
 export function meshWarp(
-  src: RGBA8,
+  src: ColorPixels,
   grid: MeshGrid,
   method: Interp = 'bilinear',
   opts: MeshWarpOptions = {},
-): MeshWarpResult {
+): { image: ColorPixels; rect: IRect } {
   const sw = src.width,
     sh = src.height;
   // Tessellation density: about one segment per 4 destination pixels.
@@ -284,7 +286,7 @@ export function meshWarp(
       ky = h / sh;
     }
   }
-  const image = rgba8(W, H),
+  const image = { width: W, height: H, data: pixelBuffer(W * H * 4, sampleDepth(src.data)) },
     od = image.data,
     sampler = samplerFor(method),
     px = new Float32Array(4);
@@ -293,10 +295,7 @@ export function meshWarp(
       const mx = mapX[k];
       if (!(mx === mx)) continue;
       sampler(source, mx * kx, mapY[k] * ky, 'transparent', px, 0);
-      od[k * 4] = px[0];
-      od[k * 4 + 1] = px[1];
-      od[k * 4 + 2] = px[2];
-      od[k * 4 + 3] = px[3];
+      for (let c = 0; c < 4; c++) putSample(od, k * 4 + c, px[c]);
     }
   };
   for (let y = 0; y < H; y++) {

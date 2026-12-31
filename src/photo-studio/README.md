@@ -90,8 +90,8 @@ Destructive pixel content is stored as 256 px immutable tiles shared between his
 
 ## Limitations
 
-- Pixel layers are 8 bits per channel. 16 and 32-bit documents are supported for imported PSD/TIFF/PNG sources and compositing; destructive tools convert content to 8-bit pixel layers.
-- Documents are limited to 8192 pixels per side and 24 megapixels. New documents are 8 bits per channel.
+- **File → New** offers RGB at 8, 16 or 32 bits per channel. Brush, Pencil, Eraser, solid fills, color adjustments, transforms and layer merges keep native samples. Masks and selections are 8-bit coverage. Byte-only tools such as Live Filters require an explicit conversion; save a `.photo` copy before using **Image → Mode → 8 Bits/Channel**. See [bit depth](docs/color-management.md#bit-depth).
+- Documents can be up to 8192 pixels per side and 48 megapixels (8000 × 6000). Large documents need sufficient GPU and system memory. The 512 MB saved-project limit and the separate PSD decoded-pixel budget still apply.
 - Versions, recovery data and recent local files live in this browser's storage (IndexedDB); Puter.js offers no file version API, so Puter files list the same local versions. Clearing site data removes them.
 - Document modes other than RGB are enforced at conversion time; later edits in RGB blend modes can leave the mode's gamut until converted again.
 - Automatic subject selection and background removal use classic (non-neural) segmentation and work best when the subject differs clearly from a background touching the image border.

@@ -13,6 +13,7 @@ import { emptyGrid, gridFromImage, writeRect } from '../../model/tiles';
 import { boundingBox } from '../../imaging/segment/mask-ops';
 import { aiExpand, aiFill, AIError, toAIError, type AIImageOptions } from '../../imaging/ai/puter-ai';
 import { mask8, type Mask8 } from '../../imaging/types';
+import { fitsDocument, sizeLimit } from '../../imaging/dimensions';
 import { cropMask, cropRGBA } from './logic';
 import { mergedImage, selectionMask } from './source';
 import { field, openWorkspace, options } from './workspace';
@@ -146,7 +147,7 @@ ${methodField(pre.method)}`,
       const nw = W + by.left + by.right,
         nh = H + by.top + by.bottom;
       if (nw === W && nh === H) throw new AIError('bad-request', 'Enter how many pixels to add on at least one side.');
-      if (nw > 8192 || nh > 8192 || nw * nh > 24_000_000) throw new AIError('bad-request', 'The expanded image would exceed 8192 pixels or 24 megapixels.');
+      if (!fitsDocument(nw, nh)) throw new AIError('bad-request', `The expanded image would exceed the document limits (${sizeLimit}).`);
       const prompt = ws.q<HTMLTextAreaElement>('#ai-prompt').value;
       const method = ws.q<HTMLSelectElement>('#ai-method').value as 'edit' | 'inpaint';
       return { by, prompt, method, image: await aiExpand(img, by, prompt, { mode: method, signal }) };

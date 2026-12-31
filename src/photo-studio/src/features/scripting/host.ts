@@ -14,6 +14,8 @@ import { newPixelLayer, setLayerPixels } from '../../model/pixel-layer';
 import { canvasRect, combineSelection, maskGrid, selectionBounds, selectionGrid, applySelection, invertSelection, selectAllGrid } from '../../model/selection';
 import { emptyGrid, filledMask, intersectRect, readMask, readRGBA, writeRect } from '../../model/tiles';
 import type { IRect, RGBA8 } from '../../imaging/types';
+import { fitsDocument, MAX_PIXELS, sizeLimit } from '../../imaging/dimensions';
+import { solidGrid } from '../pixels';
 
 /** Dialogs, progress and file pickers a script may use (replaced in tests). */
 export type ScriptField = {
@@ -278,7 +280,7 @@ export class ScriptHost {
         // Check the size asked for before clamping, so the message names it.
         const w = opt(opts.width, (v) => int(v, 'width', 1, 1e9)) ?? 1200,
           h = opt(opts.height, (v) => int(v, 'height', 1, 1e9)) ?? 800;
-        if (w > 8192 || h > 8192 || w * h > 24_000_000) fail(`A ${w} × ${h} px document is too large: documents can be up to 8192 px wide or high and up to 24 megapixels.`);
+        if (!fitsDocument(w, h)) fail(`A ${w} × ${h} px document is too large: documents can be up to ${sizeLimit}.`);
         const { createDocument } = await import('../files/new-document');
         const bg = opts.background === undefined ? 'white' : opts.background;
         const background = bg === 'transparent' || bg === 'white' || bg === 'black' ? bg : 'custom';
@@ -447,7 +449,7 @@ export class ScriptHost {
         const l = this.layerOf(s, layerId);
         const area = opt(r, rect) ?? layerBounds(l) ?? { x: 0, y: 0, width: 0, height: 0 };
         if (!area.width || !area.height) return { x: area.x, y: area.y, width: 0, height: 0, data: new Uint8ClampedArray(0) };
-        if (area.width * area.height > 24_000_000) fail('Read at most 24 megapixels at once.');
+        if (area.width * area.height > MAX_PIXELS) fail(`Read at most ${MAX_PIXELS / 1e6} megapixels at once.`);
         if (l.kind === 'pixel' && l.pixels) return { ...readRGBA(s.assets.tiles, l.pixels, area), x: area.x, y: area.y };
         await this.use(id);
         const { layerRGBA } = await import('../pixels');
@@ -609,12 +611,11 @@ export class ScriptHost {
     if (kind === 'pixel') {
       l = newPixelLayer(name ?? nextName(doc), doc);
       if (o.fill !== undefined) {
-        const [r, g, b] = color(o.fill, 'fill');
+        const fill = hex(color(o.fill, 'fill'));
         const area = opt(o.rect, rect) ?? canvasRect(doc);
-        if (area.width * area.height > 24_000_000) fail('Fill at most 24 megapixels at once.');
-        const data = new Uint8ClampedArray(area.width * area.height * 4);
-        for (let i = 0; i < data.length; i += 4) ((data[i] = r), (data[i + 1] = g), (data[i + 2] = b), (data[i + 3] = 255));
-        setLayerPixels(l, writeRect(s.assets.tiles, emptyGrid(4), area.x, area.y, { width: area.width, height: area.height, data }), doc);
+        if (area.width * area.height > MAX_PIXELS) fail(`Fill at most ${MAX_PIXELS / 1e6} megapixels at once.`);
+        const grid = solidGrid(s.assets.tiles, area.width, area.height, fill, doc);
+        setLayerPixels(l, { ...grid, x: area.x, y: area.y }, doc);
       }
     } else if (kind === 'group') {
       l = newLayer('group', name ?? 'Group', doc.width, doc.height);

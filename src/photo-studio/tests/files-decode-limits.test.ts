@@ -2,7 +2,7 @@
 // pixel memory is allocated, and "first page only" decodes only that page.
 import { describe, expect, it } from 'vitest';
 import { deflateSync } from 'node:zlib';
-import { browserImageSize, decodeFile } from '../src/features/files/open';
+import { browserImageSize, checkBrowserFile, decodeFile } from '../src/features/files/open';
 import { decodeImage } from '../src/imaging/codecs/decode';
 import { encodeBmp } from '../src/imaging/codecs/bmp';
 import { encodeTga } from '../src/imaging/codecs/tga';
@@ -26,7 +26,7 @@ describe('opening files beyond the document limits', () => {
     // Decoding this page would need about 5 GB (samples, RGBA8 and RGBA16).
     const tiff = buildTiff([tiffPage(16000, 16000)], { le: true });
     expect(tiff.length).toBeLessThan(1000);
-    await expect(decodeFile(new Blob([tiff.slice()]), 'huge.tif')).rejects.toThrow('This image is 16000 × 16000 pixels, beyond the 8192 pixel per side or 24 megapixel limit.');
+    await expect(decodeFile(new Blob([tiff.slice()]), 'huge.tif')).rejects.toThrow('This image is 16000 × 16000 pixels, beyond the 8192 pixel per side or 48 megapixel limit.');
   });
 
   it('checks the header of every codec format against the limits', () => {
@@ -98,8 +98,9 @@ describe('browser-decoded images beyond the document limits', () => {
 
   it('refuses oversized PNG and WebP files before the browser decodes them', async () => {
     // Node has no createImageBitmap: reaching it would fail with another error.
-    await expect(decodeFile(new Blob([png(16000, 16000)]), 'huge.png')).rejects.toThrow('This image is 16000 × 16000 pixels, beyond the 8192 pixel per side or 24 megapixel limit.');
-    await expect(decodeFile(new Blob([jpeg(6000, 6000)]), 'huge.jpg')).rejects.toThrow('This image is 6000 × 6000 pixels');
+    await expect(decodeFile(new Blob([png(16000, 16000)]), 'huge.png')).rejects.toThrow('This image is 16000 × 16000 pixels, beyond the 8192 pixel per side or 48 megapixel limit.');
+    await checkBrowserFile(new Blob([jpeg(8000, 6000)]));
+    await expect(decodeFile(new Blob([jpeg(8000, 6001)]), 'huge.jpg')).rejects.toThrow('This image is 8000 × 6001 pixels');
     await expect(decodeFile(new Blob([riff('VP8X', [0, 0, 0, 0, 0xff, 0x3f, 0, 0xff, 0x3f, 0])]), 'huge.webp')).rejects.toThrow('This image is 16384 × 16384 pixels');
   });
 
@@ -143,10 +144,9 @@ describe('browser-decoded images beyond the document limits', () => {
 
   it('finds the JPEG size after metadata segments larger than 4 KB', async () => {
     const app1 = [0xff, 0xe1, 0x40, 0x00, ...new Array(0x4000 - 2).fill(0)];
-    const big = jpeg(6000, 6000);
+    const big = jpeg(7000, 7000);
     const file = new Uint8Array([0xff, 0xd8, ...app1, ...big.subarray(2)]);
-    const { checkBrowserFile } = await import('../src/features/files/open');
-    await expect(checkBrowserFile(new Blob([file]))).rejects.toThrow('This image is 6000 × 6000 pixels');
+    await expect(checkBrowserFile(new Blob([file]))).rejects.toThrow('This image is 7000 × 7000 pixels');
   });
 
   it('says plainly when the browser has no HEIC decoder', async () => {

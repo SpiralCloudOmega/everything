@@ -5,14 +5,16 @@
 import type { Editor } from '../../editor';
 import { svg } from '../../app/icons';
 import { escapeXML } from '../../model/assets';
-import type { Layer } from '../../model/document';
+import type { Layer, PhotoDocument } from '../../model/document';
+import { vectorColorHex } from '../../color/vector';
+import { sampleMax } from '../../imaging/types';
 import { coerceSetting, settingFor } from '../../model/preferences';
 import { makeBackground } from '../../model/housekeeping';
 import { layerLock } from '../../model/locks';
 import { newPixelLayer } from '../../model/pixel-layer';
 import { setDocumentResolution } from '../../model/text-layer';
-import { emptyGrid, TILE, writeRect, type TileGrid, type TileStore } from '../../model/tiles';
-import { hexRgb } from '../pixels';
+import { TILE, type TileGrid, type TileStore } from '../../model/tiles';
+import { rgbHex, solidGrid } from '../pixels';
 import { docPpi, resolutionInfo } from '../transform/dialog';
 import { type LengthUnit } from '../transform/math';
 import {
@@ -79,7 +81,8 @@ const ctx = (e: Editor, key: 'width' | 'height') => ({
 
 // ----- Background fill -----
 
-const uniform = new Map<string, string | null>();
+export { solidGrid };
+const uniform = new Map<string, [number, number, number] | null>();
 /** The single opaque color of a pixel grid covering the canvas, or null when
  * it has transparency or more than one color. Cached by tile identity. */
 export function uniformColor(
@@ -87,34 +90,39 @@ export function uniformColor(
   grid: TileGrid,
   width: number,
   height: number,
+  doc?: PhotoDocument,
 ): string | null {
   const key = `${width}x${height}|${grid.x},${grid.y}|${Object.entries(grid.tiles)
     .map(([k, id]) => `${k}=${id}:${store.version(id)}`)
     .join(';')}`;
-  const hit = uniform.get(key);
-  if (hit !== undefined) return hit;
-  const result = scanUniform(store, grid, width, height);
-  if (uniform.size > 16) uniform.delete(uniform.keys().next().value!);
-  uniform.set(key, result);
-  return result;
+  let result = uniform.get(key);
+  if (result === undefined) {
+    result = scanUniform(store, grid, width, height);
+    if (uniform.size > 16) uniform.delete(uniform.keys().next().value!);
+    uniform.set(key, result);
+  }
+  if (!result) return null;
+  if (grid.depth && doc) return vectorColorHex({ space: 'document', rgb: result }, doc);
+  return rgbHex(result[0] * 255, result[1] * 255, result[2] * 255);
 }
 function scanUniform(
   store: TileStore,
   grid: TileGrid,
   width: number,
   height: number,
-): string | null {
+): [number, number, number] | null {
   // Every tile overlapping the canvas must exist (absent tiles are transparent).
   const tx0 = Math.floor((0 - grid.x) / TILE),
     ty0 = Math.floor((0 - grid.y) / TILE),
     tx1 = Math.floor((width - 1 - grid.x) / TILE),
     ty1 = Math.floor((height - 1 - grid.y) / TILE);
-  let color = -1;
+  const max = sampleMax(grid.depth);
+  let color: [number, number, number] | undefined;
   for (let ty = ty0; ty <= ty1; ty++)
     for (let tx = tx0; tx <= tx1; tx++) {
       const id = grid.tiles[`${tx},${ty}`];
       if (!id || !store.has(id)) return null;
-      const d = store.get(id);
+      const d = store.samples(id);
       const ox = grid.x + tx * TILE,
         oy = grid.y + ty * TILE;
       const x0 = Math.max(0, -ox),
@@ -123,37 +131,18 @@ function scanUniform(
         y1 = Math.min(TILE, height - oy);
       for (let y = y0; y < y1; y++)
         for (let x = x0, i = (y * TILE + x0) * 4; x < x1; x++, i += 4) {
-          if (d[i + 3] !== 255) return null;
-          const c = (d[i] << 16) | (d[i + 1] << 8) | d[i + 2];
-          if (color < 0) color = c;
-          else if (c !== color) return null;
+          if (d[i + 3] !== max) return null;
+          if (!color) color = [d[i], d[i + 1], d[i + 2]];
+          else if (color[0] !== d[i] || color[1] !== d[i + 1] || color[2] !== d[i + 2]) return null;
         }
     }
-  return color < 0 ? null : `#${color.toString(16).padStart(6, '0')}`;
+  return color ? [color[0] / max, color[1] / max, color[2] / max] : null;
 }
-/** A canvas-sized pixel grid of one color, written in bands to bound memory. */
-export function solidGrid(store: TileStore, width: number, height: number, hex: string): TileGrid {
-  const [r, g, b] = hexRgb(hex);
-  let grid = emptyGrid(4);
-  for (let y = 0; y < height; y += TILE) {
-    const h = Math.min(TILE, height - y);
-    const data = new Uint8ClampedArray(width * h * 4);
-    for (let i = 0; i < data.length; i += 4) {
-      data[i] = r;
-      data[i + 1] = g;
-      data[i + 2] = b;
-      data[i + 3] = 255;
-    }
-    grid = writeRect(store, grid, 0, y, { width, height: h, data });
-  }
-  return grid;
-}
-
 type Background = { layer?: Layer; color: string | null };
 function background(e: Editor): Background {
   const l = e.doc.layers[0];
   if (!l?.background || l.kind !== 'pixel' || !l.pixels) return { color: null };
-  return { layer: l, color: uniformColor(e.assets.tiles, l.pixels, e.doc.width, e.doc.height) };
+  return { layer: l, color: uniformColor(e.assets.tiles, l.pixels, e.doc.width, e.doc.height, e.doc) };
 }
 const FILL_CHOICES = (e: Editor): [string, string, string][] => [
   ['white', 'White', '#ffffff'],
@@ -200,7 +189,7 @@ export function setBackgroundFill(e: Editor, hex: string | null) {
     return;
   }
   if (bg.color === hex.toLowerCase()) return;
-  const grid = solidGrid(e.assets.tiles, e.doc.width, e.doc.height, hex);
+  const grid = solidGrid(e.assets.tiles, e.doc.width, e.doc.height, hex, e.doc);
   e.command(bg.layer ? 'Background Fill' : 'New Background', (d) => {
     if (bg.layer) {
       const l = d.layers[0];

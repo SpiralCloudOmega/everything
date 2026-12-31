@@ -3,6 +3,7 @@
 // 8 bits per channel, so 16-bit files are read here to keep their precision.
 import { deflate } from 'pako';
 import { inflateLimited } from '../../imaging/codecs/inflate';
+import { fitsDocument, sizeLimit } from '../../imaging/dimensions';
 import { buildPng, readPngChunks, type NewChunk } from '../../imaging/codecs/png-chunks';
 
 export type PngImage = {
@@ -109,8 +110,7 @@ export function decodePng16(png: Uint8Array): Png16 | null {
     interlaced = ihdr.data[12] === 1;
   const channels = ({ 0: 1, 2: 3, 4: 2, 6: 4 } as Record<number, number>)[colorType];
   if (!channels) throw new Error('Invalid 16-bit PNG color type.');
-  if (!width || !height || width > 8192 || height > 8192 || width * height > 24_000_000)
-    throw new Error('This image exceeds the 24 megapixel or 8192 pixel limit.');
+  if (!fitsDocument(width, height)) throw new Error(`Invalid PNG dimensions. Use up to ${sizeLimit}.`);
   const idat = chunks.filter((c) => c.type === 'IDAT');
   let total = 0;
   for (const c of idat) total += c.data.length;

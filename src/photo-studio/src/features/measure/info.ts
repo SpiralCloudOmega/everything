@@ -85,7 +85,7 @@ let tileCache: { doc: PhotoDocument; bytes: number } | undefined;
 function layerBytes(e: Editor) {
   if (tileCache?.doc !== e.doc) {
     let bytes = 0;
-    for (const id of documentTileIds(e.doc)) if (e.assets.tiles.has(id)) bytes += e.assets.tiles.get(id).byteLength;
+    for (const id of documentTileIds(e.doc)) if (e.assets.tiles.has(id)) bytes += e.assets.tiles.samples(id).byteLength;
     tileCache = { doc: e.doc, bytes };
   }
   return tileCache.bytes;

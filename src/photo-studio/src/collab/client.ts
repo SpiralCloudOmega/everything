@@ -151,7 +151,7 @@ export class RoomClient {
       const h = o.tiles.hashOf(id)!;
       if (seen.has(h)) continue;
       seen.add(h);
-      uploads.push(async () => ({ hash: h, data: packAsset(o.tiles.store.get(id) as unknown as Uint8Array) }));
+      uploads.push(async () => ({ hash: h, data: packAsset(o.tiles.payload(id)) }));
     }
     for (const { ref, chunks } of prepared.assets.values())
       ref.chunks.forEach((h, i) => {
@@ -304,7 +304,7 @@ export class RoomClient {
     const items: [string, () => Promise<Uint8Array> | Uint8Array][] = [];
     for (const [id, h] of prepared.tiles) {
       if (this.uploaded.has(h)) continue;
-      const bytes = this.o.tiles.store.get(id) as unknown as Uint8Array;
+      const bytes = this.o.tiles.payload(id);
       items.push([h, () => bytes]);
     }
     for (const { ref, chunks } of prepared.assets.values()) ref.chunks.forEach((h, i) => items.push([h, async () => new Uint8Array(await chunks[i].arrayBuffer())]));

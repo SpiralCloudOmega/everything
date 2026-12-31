@@ -21,7 +21,6 @@ import {
 } from '../model/document';
 import { deserialize, serialize } from '../model/serialization';
 import { Assets, escapeXML } from '../model/assets';
-import { readRGBA } from '../model/tiles';
 import { PsdPreviewEditError, readOriginalPsd, saveOriginalPsd } from '../model/psd-original';
 import { download, puter, canSignOut, signedOut } from '../persistence/puter';
 import { formDialog, information } from './dialog';
@@ -282,15 +281,7 @@ export async function performAction(e: Editor, action: string): Promise<void> {
         const blob = await savePsd(doc, async (snapshot) => {
           await renderer.render(snapshot, e.assets);
           return renderer.rawPixels();
-        }, async (l) => {
-          // Pixel layers keep their pixels in tiles, not in a renderer source.
-          if (l.kind === 'pixel' && l.pixels && (doc.bitsPerChannel ?? 8) === 8) {
-            const t = l.transform;
-            const img = readRGBA(e.assets.tiles, l.pixels, { x: Math.round(t.x), y: Math.round(t.y), width: l.sourceWidth, height: l.sourceHeight });
-            return { width: img.width, height: img.height, data: new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength) };
-          }
-          return renderer.rawSourcePixels(l, e.assets);
-        }, (id) => e.assets.blob(id));
+        }, (l) => renderer.rawSourcePixels(l, e.assets, doc.bitsPerChannel), (id) => e.assets.blob(id));
         download(blob, `${doc.name}.psd`);
         e.message(
           'PSD downloaded. Text, masks and supported adjustment layers stay editable; fill layers and layer styles are rasterized. Save a .photo project to keep all editing controls.',

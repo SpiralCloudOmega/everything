@@ -2,13 +2,16 @@
 // SHA-256 of their bytes, so identical tiles are stored and sent once and any
 // participant can verify what it downloads. The index maps the editor's own
 // tile IDs (random, per browser) to hashes and back.
-import { tileBytes, type TileStore } from '../model/tiles';
+import { decodeTile, tilePayload, type TileStore } from '../model/tiles';
 import { hash } from './protocol';
 
 export class TileIndex {
   private hashes = new Map<string, string>();
   private ids = new Map<string, string>();
   constructor(public store: TileStore) {}
+  payload(id: string) {
+    return tilePayload(this.store.samples(id));
+  }
   hashOf(id: string) {
     return this.hashes.get(id);
   }
@@ -25,7 +28,7 @@ export class TileIndex {
     for (let i = 0; i < todo.length; i += 16)
       await Promise.all(
         todo.slice(i, i + 16).map(async (id) => {
-          const h = await hash(this.store.get(id) as unknown as Uint8Array);
+          const h = await hash(this.payload(id));
           this.remember(id, h);
           fresh.set(id, h);
         }),
@@ -40,8 +43,7 @@ export class TileIndex {
   put(h: string, bytes: Uint8Array) {
     const existing = this.tileFor(h);
     if (existing) return existing;
-    if (bytes.length !== tileBytes(4) && bytes.length !== tileBytes(1)) throw new Error('Invalid shared tile.');
-    const id = this.store.add(new Uint8ClampedArray(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)));
+    const id = this.store.add(decodeTile(new Uint8Array(bytes).buffer));
     this.remember(id, h);
     return id;
   }

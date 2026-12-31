@@ -6,10 +6,11 @@ import type { DocumentSession } from '../app/session';
 import { brushSizeStep } from '../app/shortcuts';
 import { StrokeSession, type BrushTip, type PaintMode, type PaintTarget, type BrushDynamics } from '../engine/paint';
 import { smudgeSpacing } from '../engine/smudge';
-import { pixelTarget, previewTarget, commitTarget, hexRgb, retireTiles, type PixelTarget } from './pixels';
+import { pixelTarget, previewTarget, commitTarget, hexRgb, paintRgb, retireTiles, type PixelTarget } from './pixels';
 import { selectionGrid, canvasRect } from '../model/selection';
 import { layerLock } from '../model/locks';
-import { readMask, readRGBA, writeRect } from '../model/tiles';
+import { readColor, readMask, readRGBA, writeRect } from '../model/tiles';
+import { putSample, sampleMax } from '../imaging/types';
 import { bindTolerance, wandMask } from './selection';
 import { escapeXML } from '../model/assets';
 import { svg } from '../app/icons';
@@ -364,8 +365,9 @@ function paintTargetFor(e: Editor, id: string, target: PixelTarget, p: CanvasPoi
   const preserveAlpha = !!layerLock(e.doc.layers, target.layer.id, 'transparency');
   // Erase to History, or for one stroke while Alt is held.
   if (id === 'eraser' && (e.settings.eraseToHistory || p.alt)) return historyPaintTarget(e, target, 'normal');
-  if (id === 'eraser') return { kind: 'color', rgb: hexRgb(e.background), mode: 'normal', erase: !preserveAlpha, preserveAlpha };
-  return { kind: 'color', rgb: hexRgb(autoErase ? e.background : e.color), mode: s.mode, preserveAlpha };
+  const rgb = paintRgb(e.doc, hexRgb(id === 'eraser' || autoErase ? e.background : e.color));
+  if (id === 'eraser') return { kind: 'color', rgb, mode: 'normal', erase: !preserveAlpha, preserveAlpha };
+  return { kind: 'color', rgb, mode: s.mode, preserveAlpha };
 }
 function startsOnForeground(e: Editor, target: PixelTarget, p: CanvasPointer) {
   const x = Math.floor(p.x),
@@ -433,7 +435,8 @@ export function strokeTool(id: string, label: string, icon: string, group: strin
       if (active?.session) finish(e, active, id);
       const a: Active = { queue: [p], label: history };
       active = a;
-      const target = await pixelTarget(e);
+      const native = id === 'brush' || id === 'pencil' || (id === 'eraser' && !e.settings.eraseToHistory && !p.alt);
+      const target = await pixelTarget(e, { native });
       if (!target || active !== a) {
         active = undefined;
         return;
@@ -719,7 +722,7 @@ function bucketTool(): Tool {
         y = Math.floor(p.y);
       if (x < 0 || y < 0 || x >= e.doc.width || y >= e.doc.height) return;
       const session = e.session;
-      const target = await pixelTarget(e);
+      const target = await pixelTarget(e, { native: true });
       if (!target) return;
       // The bucket always compares with the clicked pixel (the wand's sample size is its own).
       const region = await wandMask(e, x, y, { sampleSize: 1 });
@@ -733,7 +736,8 @@ function bucketTool(): Tool {
       const source = e.settings.bucketSource;
       const pattern = source === 'pattern' ? currentPattern(e) : undefined;
       if (source === 'pattern' && !pattern) return;
-      const rgb = hexRgb(source === 'background' ? e.background : e.color);
+      const picked = hexRgb(source === 'background' ? e.background : e.color);
+      const rgb = target.kind === 'pixels' ? paintRgb(e.doc, picked) : picked;
       const opacity = Number(e.settings.bucketOpacity ?? 1);
       const m = mode(e);
       // Fill color at a pixel: the pattern repeats from the document origin.
@@ -769,8 +773,8 @@ function bucketTool(): Tool {
         return;
       }
       const preserve = !!layerLock(e.doc.layers, target.layer.id, 'transparency');
-      const img = readRGBA(e.assets.tiles, target.grid, area);
-      const d = img.data;
+      const img = readColor(e.assets.tiles, target.grid, area);
+      const d = img.data, max = sampleMax(target.grid.depth), scale = max / 255;
       const bc = [0, 0, 0],
         sc = [0, 0, 0],
         o = [0, 0, 0];
@@ -780,44 +784,44 @@ function bucketTool(): Tool {
         const k = coverage(i) * c[3];
         if (!k) continue;
         const j = i * 4;
-        const ba = d[j + 3] / 255;
+        const ba = d[j + 3] / max;
         if (m === 'clear' || m === 'behind') {
           // Clear erases and Behind fills only under existing paint:
           // neither applies with locked transparency.
           if (preserve) continue;
-          if (m === 'clear') d[j + 3] = d[j + 3] * (1 - k);
+          if (m === 'clear') putSample(d, j + 3, d[j + 3] * (1 - k));
           else {
             const oa = ba + k * (1 - ba);
-            for (let ch = 0; ch < 3; ch++) d[j + ch] = (d[j + ch] * ba + c[ch] * k * (1 - ba)) / oa;
-            d[j + 3] = oa * 255;
+            for (let ch = 0; ch < 3; ch++) putSample(d, j + ch, (d[j + ch] * ba + c[ch] * scale * k * (1 - ba)) / oa);
+            putSample(d, j + 3, oa * max);
           }
           continue;
         }
-        let mr = c[0],
-          mg = c[1],
-          mb = c[2];
+        let mr = c[0] * scale,
+          mg = c[1] * scale,
+          mb = c[2] * scale;
         if (blend && ba) {
           for (let ch = 0; ch < 3; ch++) {
-            bc[ch] = d[j + ch] / 255;
+            bc[ch] = d[j + ch] / max;
             sc[ch] = c[ch] / 255;
           }
           blendColor(blend, bc, sc, o);
           // The blended color applies where the backdrop exists.
-          mr += (o[0] * 255 - mr) * ba;
-          mg += (o[1] * 255 - mg) * ba;
-          mb += (o[2] * 255 - mb) * ba;
+          mr += (o[0] * max - mr) * ba;
+          mg += (o[1] * max - mg) * ba;
+          mb += (o[2] * max - mb) * ba;
         }
         if (preserve) {
-          d[j] += (mr - d[j]) * k;
-          d[j + 1] += (mg - d[j + 1]) * k;
-          d[j + 2] += (mb - d[j + 2]) * k;
+          putSample(d, j, d[j] + (mr - d[j]) * k);
+          putSample(d, j + 1, d[j + 1] + (mg - d[j + 1]) * k);
+          putSample(d, j + 2, d[j + 2] + (mb - d[j + 2]) * k);
           continue;
         }
         const oa = k + ba * (1 - k);
-        d[j] = (mr * k + d[j] * ba * (1 - k)) / oa;
-        d[j + 1] = (mg * k + d[j + 1] * ba * (1 - k)) / oa;
-        d[j + 2] = (mb * k + d[j + 2] * ba * (1 - k)) / oa;
-        d[j + 3] = oa * 255;
+        putSample(d, j, (mr * k + d[j] * ba * (1 - k)) / oa);
+        putSample(d, j + 1, (mg * k + d[j + 1] * ba * (1 - k)) / oa);
+        putSample(d, j + 2, (mb * k + d[j + 2] * ba * (1 - k)) / oa);
+        putSample(d, j + 3, oa * max);
       }
       commitTarget(e, target, writeRect(e.assets.tiles, target.grid, 0, 0, img), 'Paint Bucket');
     },

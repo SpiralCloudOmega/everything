@@ -1,4 +1,5 @@
 import { newDocument, findLayer, allLayers, MAX_LAYERS, type PhotoDocument, type Layer } from './model/document';
+import { byteToolMessage } from './model/tiles';
 import { ImageEngine } from './engine/engine';
 import { Renderer } from './renderer/renderer';
 import { FreeTransform } from './ui/transform';
@@ -573,13 +574,21 @@ export class Editor {
     // reduced; only further growth is refused, before history is committed.
     if (before && layers.length > MAX_LAYERS && layers.length > allLayers(before.layers).length)
       throw new Error(`A document can contain up to ${MAX_LAYERS} layers.`);
+    // Some older commands replace an entire grid, bypassing writeRect.
+    // Don't let an 8-bit-only tool silently flatten a native layer on commit.
+    const native = before && (doc.bitsPerChannel ?? 8) > 8
+      ? new Set(allLayers(before.layers).filter((l) => l.pixels?.depth || (l.asset && assets.raster(l.asset))).map((l) => l.id))
+      : undefined;
     for (const l of layers) {
       if (l.textData) bakeTextScale(l);
       if (l.kind !== 'pixel' || !l.pixels) continue;
+      if (l.pixels.depth && l.pixels.depth !== doc.bitsPerChannel)
+        throw new Error(`Use a ${l.pixels.depth}-bit RGB document for this layer to preserve its pixel values.`);
       const kind = pixelTransformKind(l);
       if (kind === 'translate') commitPixelTranslation(l);
       else if (kind === 'resample') commitPixelResample(l, assets.tiles, doc);
       else if (!l.pixels.bounds) syncPixelTransform(l, doc);
+      if (native?.has(l.id) && !l.pixels.depth) throw new Error(byteToolMessage);
     }
   }
   async render(doc = this.doc) {

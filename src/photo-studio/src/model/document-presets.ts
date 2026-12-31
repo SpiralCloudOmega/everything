@@ -1,6 +1,7 @@
 // File → New: document presets by category, units and the settings a new
 // document is created from. Sizes are common output dimensions; names are
 // descriptive. Pure data and arithmetic (tested in tests/new-document.test.ts).
+import { MAX_PIXELS, MAX_SIDE } from '../imaging/dimensions';
 
 export type NewUnit = 'px' | 'in' | 'cm' | 'mm' | 'pt' | 'pica' | 'col';
 export type NewCategory = 'recent' | 'saved' | 'photo' | 'print' | 'art' | 'web' | 'mobile' | 'film';
@@ -16,7 +17,7 @@ export type DocSpec = {
   ppi: number;
   ppiUnit: 'ppi' | 'ppcm';
   mode: NewMode;
-  depth: 8;
+  depth: 8 | 16 | 32;
   background: NewBackground;
   color: string;
   artboards: boolean;
@@ -168,13 +169,15 @@ export function specPixels(spec: DocSpec, cols?: ColumnSize): { width: number; h
   let error: string | undefined;
   if (!(spec.width > 0) || !(spec.height > 0) || !Number.isFinite(width) || !Number.isFinite(height)) error = 'Enter a width and height greater than zero.';
   else if (!(ppi >= 1 && ppi <= 10000)) error = 'Use a resolution from 1 to 10,000 pixels per inch.';
-  else if (width > 8192 || height > 8192) error = `${width} × ${height} px is larger than 8192 pixels on a side.`;
-  else if (width * height > 24_000_000) error = `${width} × ${height} px exceeds 24 megapixels.`;
+  else if (spec.mode !== 'rgb' && spec.depth !== 8) error = 'Choose RGB Color for 16- or 32-bit documents.';
+  else if (width > MAX_SIDE || height > MAX_SIDE) error = `${width} × ${height} px is larger than ${MAX_SIDE} pixels on a side.`;
+  else if (width * height > MAX_PIXELS) error = `${width} × ${height} px exceeds ${MAX_PIXELS / 1e6} megapixels.`;
   return { width, height, error };
 }
 
-/** Bytes of an 8-bit RGBA document of that size (shown in the dialog). */
-export const documentBytes = (width: number, height: number, mode: NewMode) => width * height * (mode === 'grayscale' ? 1 : mode === 'cmyk' ? 4 : 3);
+/** Uncompressed color channel bytes shown in the dialog. */
+export const documentBytes = (width: number, height: number, mode: NewMode, depth: DocSpec['depth'] = 8) =>
+  width * height * (mode === 'grayscale' ? 1 : mode === 'cmyk' ? 4 : 3) * (depth / 8);
 
 /** A spec from a preset with the preference resolutions. */
 export function specFromPreset(preset: DocPreset, prefs: { printPpi: number; screenDocPpi: number }, base: DocSpec): DocSpec {
@@ -225,7 +228,7 @@ export function validSpec(raw: unknown): DocSpec | undefined {
     ppi: num(r.ppi, 1, 10000) ?? d.ppi,
     ppiUnit: r.ppiUnit === 'ppcm' ? 'ppcm' : 'ppi',
     mode: (['rgb', 'cmyk', 'grayscale', 'lab'] as const).find((m) => m === r.mode) ?? 'rgb',
-    depth: 8,
+    depth: r.depth === 16 || r.depth === 32 ? r.depth : 8,
     background: (['white', 'black', 'background', 'transparent', 'custom'] as const).find((b) => b === r.background) ?? d.background,
     color: typeof r.color === 'string' && /^#[0-9a-f]{6}$/i.test(r.color) ? r.color : d.color,
     artboards: r.artboards === true,

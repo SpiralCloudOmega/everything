@@ -1,10 +1,11 @@
 import { layer, type Layer, type PhotoDocument } from './document';
-import type { IRect, RGBA8 } from '../imaging/types';
+import type { ColorPixels, IRect, RGBA8 } from '../imaging/types';
 import {
   emptyGrid,
   gridDocBounds,
   gridFromImage,
   gridTileIds,
+  readColor,
   readMask,
   readRGBA,
   writeRect,
@@ -18,7 +19,7 @@ import type { Interp } from '../imaging/filters/sampling';
 import { applyMat3, transformImage, transformedBounds } from '../imaging/filters/warp';
 import { compose, exactQuarterTurn, quadBounds, rotate90, rotateM, scaleM, transformQuad, translate } from '../features/transform/math';
 
-export function newPixelLayer(name: string, doc: Pick<PhotoDocument, 'width' | 'height'>, pixels: TileGrid = emptyGrid(4)): Layer {
+export function newPixelLayer(name: string, doc: Pick<PhotoDocument, 'width' | 'height' | 'bitsPerChannel'>, pixels: TileGrid = emptyGrid(4, 0, 0, doc.bitsPerChannel)): Layer {
   const l = layer('pixel', name, doc.width, doc.height);
   l.pixels = pixels;
   syncPixelTransform(l, doc);
@@ -116,7 +117,6 @@ export const pixelResampleMethod = () => resampleMethod;
 export function commitPixelResample(l: Layer, store: TileStore, doc: Pick<PhotoDocument, 'width' | 'height'>, method: Interp = resampleMethod) {
   const grid = l.pixels!,
     b = gridDocBounds(grid)!;
-  const src = readRGBA(store, grid, b);
   const t = l.transform;
   const k = exactQuarterTurn(t, b);
   // Source pixels → document: scale to the transform size, rotate about its center.
@@ -128,10 +128,10 @@ export function commitPixelResample(l: Layer, store: TileStore, doc: Pick<PhotoD
   );
   // Bake any grid that lives in the same document space as the layer content;
   // the Live Filter source follows exactly the same transform and sampling.
-  const bake = (g: TileGrid, image?: RGBA8): TileGrid => {
+  const bake = (g: TileGrid): TileGrid => {
     const gb = gridDocBounds(g);
     if (!gb) return g;
-    const img = image ?? readRGBA(store, g, gb);
+    const img: ColorPixels = readColor(store, g, gb);
     if (k !== null && gb.x === b.x && gb.y === b.y && gb.width === b.width && gb.height === b.height) {
       const q = quadBounds(transformQuad(t));
       return gridFromImage(store, rotate90(img, k), Math.round(q.x), Math.round(q.y));
@@ -140,7 +140,7 @@ export function commitPixelResample(l: Layer, store: TileStore, doc: Pick<PhotoD
     const out = transformedBounds(mm, gb.width, gb.height);
     return gridFromImage(store, transformImage(img, mm, out, method), out.x, out.y);
   };
-  l.pixels = bake(grid, src);
+  l.pixels = bake(grid);
   syncPixelTransform(l, doc);
   // The cached Live Filter result was resampled above and is re-rendered on
   // the next filter edit; its source and filter mask follow the content.

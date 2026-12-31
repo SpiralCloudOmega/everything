@@ -2,6 +2,7 @@
 // maximum spanning tree of the strongest pairs from a reference image, and
 // the projection that places every image in the reference's frame.
 import { checkCancelled, type IRect, type Progress, type RGBA8 } from '../types';
+import { MAX_PIXELS, MAX_SIDE } from '../dimensions';
 import { applyMat3, mat3Invert, mat3Multiply, type Mat3, type Point } from '../filters/warp';
 import { warpImage, type CoordMap, type Interp } from '../filters/sampling';
 import { detectFeatures, grayOf, matchFeatures, scaleGray, type Features, type Match } from './features';
@@ -422,7 +423,7 @@ function alphaBoundsOf(f: ImageFeatures): IRect {
 
 /** Rendered size limit: scale a set of output bounds down so their union
  * fits within the document limits. Returns the union and the scale. */
-export function fitOutput(rects: IRect[], maxSide = 8192, maxPixels = 24_000_000) {
+export function fitOutput(rects: IRect[], maxSide = MAX_SIDE, maxPixels = MAX_PIXELS) {
   let x0 = Infinity,
     y0 = Infinity,
     x1 = -Infinity,

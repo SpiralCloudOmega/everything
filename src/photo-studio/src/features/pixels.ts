@@ -2,11 +2,12 @@ import type { Editor } from '../editor';
 import { allLayers, findLayer, type Layer, type PhotoDocument } from '../model/document';
 import { layerLock } from '../model/locks';
 import { clearToPixelLayer, newPixelLayer, setLayerPixels } from '../model/pixel-layer';
-import { emptyGrid, gridFromImage, readMask, readRGBA, writeRect, allMask, type TileGrid } from '../model/tiles';
+import { allMask, byteToolMessage, emptyGrid, gridFromImage, promoteGrid, readMask, readRGBA, TILE, tileKey, writeRect, type TileGrid, type TileStore } from '../model/tiles';
 import { canvasRect, selectionCoverage, selectionGrid } from '../model/selection';
-import type { IRect, RGBA8 } from '../imaging/types';
+import { pixelBuffer, putSample, sampleMax, samplesAtDepth, type ColorPixels, type IRect, type RGBA8 } from '../imaging/types';
 import { rawPixelMaskCoverage } from '../model/pixel-mask';
 import { hasMask } from '../model/masks';
+import { vectorColorRgb } from '../color/vector';
 
 /** Convert document samples (8-bit bytes or float) into 8-bit RGBA. */
 export function toRGBA8(samples: Uint8Array | Float32Array, width: number, height: number): RGBA8 {
@@ -20,6 +21,16 @@ export function toRGBA8(samples: Uint8Array | Float32Array, width: number, heigh
 export async function compositeRGBA(e: Editor, doc: PhotoDocument = e.doc, rect?: IRect): Promise<RGBA8> {
   const samples = await e.renderer.documentPixels(doc, e.assets, rect);
   return toRGBA8(samples, rect?.width ?? doc.width, rect?.height ?? doc.height);
+}
+/** Readback for edits that become part of the document, not display previews. */
+export function documentColor(samples: Uint8Array | Float32Array, doc: PhotoDocument): ColorPixels {
+  const { width, height, bitsPerChannel: depth } = doc;
+  if (depth !== 16 && depth !== 32) return toRGBA8(samples, width, height);
+  if (!(samples instanceof Float32Array)) throw new Error('High-depth editing requires floating-point samples.');
+  return { width, height, data: samplesAtDepth(samples, depth) };
+}
+export async function compositeColor(e: Editor, doc = e.doc): Promise<ColorPixels> {
+  return documentColor(await e.renderer.documentPixels(doc, e.assets), doc);
 }
 /** Pixels of one layer rendered alone at document size. */
 export async function layerRGBA(e: Editor, l: Layer, doc: PhotoDocument = e.doc): Promise<RGBA8> {
@@ -40,9 +51,20 @@ export async function prepareRasterize(e: Editor, id: string): Promise<((d: Phot
   if (!l || l.kind === 'pixel' || l.kind === 'group' || l.kind === 'adjustment') return;
   // The layer keeps its style, so the pixels must not include the effects.
   const plain: Layer = { ...l, mask: null, maskAsset: undefined, pixelMask: undefined, maskStrokes: undefined, maskGrid: undefined, maskInverted: false, maskDisabled: false, opacity: 1, blend: 'normal', fillOpacity: 1, style: undefined };
-  const image = await layerRGBA(e, plain);
-  const maskGridValue = await legacyMaskToGrid(e, l);
+  const { width, height, bitsPerChannel: depth } = e.doc;
+  const raster = depth && depth !== 8 && l.asset ? e.assets.raster(l.asset) : undefined;
+  const t = l.transform;
+  // An untransformed source already has the right straight samples, including
+  // hidden RGB at zero alpha. Avoid a GPU round trip and a full float buffer.
+  const direct = raster && l.kind === 'image' && l.assetColorSpace !== 'srgb' && !l.strokes.length &&
+    !l.pinWarp && !l.embed && !l.vectorMask && !Object.values(l.filters).some(Boolean) &&
+    t.x === 0 && t.y === 0 && t.rotation === 0 && t.width === width && t.height === height &&
+    raster.width === width && raster.height === height;
+  const image = direct && depth
+    ? { width, height, data: samplesAtDepth(raster.data, depth) }
+    : documentColor(await e.renderer.layerPixels(plain, e.doc, e.assets), e.doc);
   const grid = gridFromImage(e.assets.tiles, image);
+  const maskGridValue = await legacyMaskToGrid(e, l);
   return (d) => {
     const target = findLayer(d.layers, id);
     if (!target) return;
@@ -128,7 +150,7 @@ export function previewTiles(e: Editor, base?: TileGrid) {
 /** The editable raster for painting tools, rasterizing or creating as needed.
  * Painting an empty document adds a layer, a
  * selected mask receives mask paint, and embedded objects are rasterized. */
-export async function pixelTarget(e: Editor, opts: { allowMask?: boolean; create?: boolean } = {}): Promise<PixelTarget | undefined> {
+export async function pixelTarget(e: Editor, opts: { allowMask?: boolean; create?: boolean; native?: boolean } = {}): Promise<PixelTarget | undefined> {
   const quick = e.settings.quickMask as TileGrid | undefined;
   if (quick && opts.allowMask !== false) return { kind: 'quick-mask', grid: quick };
   let l = e.layer;
@@ -179,6 +201,11 @@ export async function pixelTarget(e: Editor, opts: { allowMask?: boolean; create
     l = e.layer!;
     return { kind: 'mask', layer: l, grid: l.maskGrid! };
   }
+  const depth = e.doc.bitsPerChannel;
+  if (!opts.native && (l?.pixels?.depth || (l?.kind !== 'pixel' && l?.kind !== 'group' && (depth ?? 8) > 8))) {
+    e.message(byteToolMessage);
+    return;
+  }
   if (!l || l.kind === 'group') {
     if (opts.create === false) {
       e.message(l ? 'The target layer is a group. Select a layer inside it.' : 'Select a layer first.');
@@ -221,7 +248,8 @@ export async function pixelTarget(e: Editor, opts: { allowMask?: boolean; create
   }
   // Destructive edits keep the rendered result and drop the filter list (see setLayerPixels).
   if (l.liveFilters) e.message('Editing pixels rasterizes this layer’s Live Filters (undo restores them).');
-  return { kind: 'pixels', layer: l, grid: l.pixels! };
+  const grid = opts.native && (depth === 16 || depth === 32) ? promoteGrid(e.assets.tiles, l.pixels!, depth) : l.pixels!;
+  return { kind: 'pixels', layer: l, grid };
 }
 /** True when a group containing the layer is hidden. */
 function inHiddenGroup(layers: Layer[], id: string, hidden = false): boolean | undefined {
@@ -278,8 +306,13 @@ export function previewTarget(e: Editor, target: PixelTarget, grid: TileGrid): P
   return { ...e.doc, layers: replace(e.doc.layers) };
 }
 /** Apply a pixel operation to the target layer within the selection. */
-export async function applyToLayer(e: Editor, label: string, op: (src: RGBA8, rect: IRect) => RGBA8 | Promise<RGBA8>) {
-  const target = await pixelTarget(e, { create: false });
+export async function applyToLayer(
+  e: Editor,
+  label: string,
+  op: (src: RGBA8, rect: IRect) => RGBA8 | Promise<RGBA8>,
+  native?: (grid: TileGrid, rect: IRect, cover?: Uint8Array) => Promise<TileGrid>,
+) {
+  const target = await pixelTarget(e, { create: false, native: !!native });
   if (!target) return;
   const doc = e.doc;
   // In Quick Mask mode the mask is the selection being edited.
@@ -305,6 +338,12 @@ export async function applyToLayer(e: Editor, label: string, op: (src: RGBA8, re
     e.message('The layer is empty.');
     return;
   }
+  if (target.grid.depth && native) {
+    const grid = await native(target.grid, area, sel ? readMask(e.assets.tiles, sel, area).data : undefined);
+    if (doc !== e.doc) throw new Error('The document changed while the adjustment was running. Try again.');
+    commitTarget(e, target, grid, label);
+    return;
+  }
   const src = readRGBA(e.assets.tiles, target.grid, area);
   const out = await op(src, area);
   if (sel) {
@@ -324,6 +363,41 @@ export function roundIRect(r: { x: number; y: number; width: number; height: num
 }
 export function hexRgb(hex: string): [number, number, number] {
   return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
+}
+/** The color picker supplies sRGB. Brushes accept fractional values in
+ * 0..255 even when the working space is linear. */
+export function paintRgb(doc: PhotoDocument, rgb: [number, number, number]): [number, number, number] {
+  if ((doc.bitsPerChannel ?? 8) === 8) return rgb;
+  const [r, g, b] = vectorColorRgb({ space: 'srgb', rgb: [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255] }, doc);
+  return [r * 255, g * 255, b * 255];
+}
+/** All full tiles of a solid background share one immutable copy. Only the
+ * right and bottom edges need different tiles. */
+export function solidGrid(store: TileStore, width: number, height: number, hex: string, doc?: PhotoDocument): TileGrid {
+  const grid = emptyGrid(4, 0, 0, doc?.bitsPerChannel);
+  if (!width || !height) return grid;
+  const rgb = doc ? paintRgb(doc, hexRgb(hex)) : hexRgb(hex);
+  const max = sampleMax(grid.depth);
+  const color = pixelBuffer(4, grid.depth);
+  for (let c = 0; c < 3; c++) putSample(color, c, rgb[c] * (max / 255));
+  color[3] = max;
+  const ids = new Map<string, string>();
+  for (let y = 0; y < height; y += TILE)
+    for (let x = 0; x < width; x += TILE) {
+      const w = Math.min(TILE, width - x), h = Math.min(TILE, height - y);
+      const size = `${w},${h}`;
+      let id = ids.get(size);
+      if (!id) {
+        const data = pixelBuffer(TILE * TILE * 4, grid.depth);
+        for (let j = 0; j < h; j++)
+          for (let i = 0; i < w; i++) data.set(color, (j * TILE + i) * 4);
+        id = store.add(data);
+        ids.set(size, id);
+      }
+      grid.tiles[tileKey(x / TILE, y / TILE)] = id;
+    }
+  grid.bounds = { x: 0, y: 0, width, height };
+  return grid;
 }
 export function rgbHex(r: number, g: number, b: number) {
   return '#' + [r, g, b].map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('');

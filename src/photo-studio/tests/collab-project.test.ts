@@ -8,7 +8,7 @@ import { layer, newDocument, findLayer, type PhotoDocument } from '../src/model/
 import { newPixelLayer } from '../src/model/pixel-layer';
 import { makeBackground } from '../src/model/housekeeping';
 import { linkLayers } from '../src/model/links';
-import { TileStore, readRGBA, writeRect, TILE } from '../src/model/tiles';
+import { TileStore, readColor, readRGBA, writeRect, TILE } from '../src/model/tiles';
 import { Assets } from '../src/model/assets';
 import { validateDocument } from '../src/model/serialization';
 import { SharedProject, ORIGIN, documentTiles } from '../src/collab/shared-project';
@@ -40,7 +40,7 @@ function exchange(...ps: P[]) {
   for (const p of ps) {
     for (const h of p.project.missing(p.assets).tiles) {
       const source = ps.find((q) => q.tiles.tileFor(h))!;
-      p.tiles.put(h, source.assets.tiles.get(source.tiles.tileFor(h)!) as unknown as Uint8Array);
+      p.tiles.put(h, source.tiles.payload(source.tiles.tileFor(h)!));
     }
     p.project.invalidate();
   }
@@ -60,6 +60,22 @@ function base() {
 }
 
 describe('shared document model', () => {
+  it('shares high-depth tiles even when their byte previews would be identical', async () => {
+    const a = participant(), b = participant();
+    const doc = newDocument(257, 1);
+    doc.bitsPerChannel = 16;
+    const l = newPixelLayer('Photo', doc);
+    const data = new Uint16Array(257 * 4);
+    data.set([1001, 2002, 3003, 65535]);
+    data.set([1002, 2002, 3003, 65535], 256 * 4);
+    l.pixels = writeRect(a.assets.tiles, l.pixels!, 0, 0, { width: 257, height: 1, data });
+    doc.layers = [l];
+    await write(a, null, doc);
+    exchange(a, b);
+    const received = view(b).layers[0].pixels!;
+    expect(readColor(b.assets.tiles, received, { x: 0, y: 0, width: 257, height: 1 }).data).toEqual(data);
+  });
+
   it('round-trips a document with layers, groups and tiles', async () => {
     const { a, doc, ids } = base();
     let d = paint(a.assets.tiles, doc, ids.bg, 10, 10, 300, 300, 200);

@@ -6,8 +6,7 @@
 // prevents aliasing and moire. The horizontal pass writes premultiplied float
 // rows into a small ring buffer that the vertical pass consumes, so memory stays
 // O(width * taps) even for 8192 px images.
-import type { Progress, RGBA8 } from '../types';
-import { checkCancelled, rgba8 } from '../types';
+import { checkCancelled, pixelBuffer, putSample, sampleDepth, sampleMax, type ColorData, type ColorPixels, type Progress, type RGBA8 } from '../types';
 import { cubicBC, lanczos3 } from './sampling';
 
 export type ResizeMethod =
@@ -73,26 +72,32 @@ function contributions(inN: number, outN: number, k: Kernel): Contrib {
   return { start, count, weights, stride };
 }
 
-function resizeNearest(src: RGBA8, w: number, h: number): RGBA8 {
-  const out = rgba8(w, h),
-    s = new Uint32Array(src.data.buffer, src.data.byteOffset, src.width * src.height),
-    d = new Uint32Array(out.data.buffer);
+function resizeNearest(src: ColorPixels, w: number, h: number): ColorPixels {
+  const out = { width: w, height: h, data: pixelBuffer(w * h * 4, sampleDepth(src.data)) };
+  const packed = src.data instanceof Uint8ClampedArray;
+  const s = packed ? new Uint32Array(src.data.buffer, src.data.byteOffset, src.width * src.height) : src.data;
+  const d = packed ? new Uint32Array(out.data.buffer) : out.data;
   const xs = new Int32Array(w);
   for (let x = 0; x < w; x++) xs[x] = Math.min(src.width - 1, Math.floor(((x + 0.5) * src.width) / w));
   for (let y = 0; y < h; y++) {
     const sy = Math.min(src.height - 1, Math.floor(((y + 0.5) * src.height) / h)) * src.width,
       o = y * w;
-    for (let x = 0; x < w; x++) d[o + x] = s[sy + xs[x]];
+    if (packed) {
+      for (let x = 0; x < w; x++) d[o + x] = s[sy + xs[x]];
+    } else for (let x = 0; x < w; x++) {
+      const from = (sy + xs[x]) * 4, to = (o + x) * 4;
+      for (let c = 0; c < 4; c++) d[to + c] = s[from + c];
+    }
   }
   return out;
 }
 
 // The row passes are separate functions so V8 optimizes each as a plain call
 // rather than via on-stack replacement of one long nested loop.
-function premultiplyRow(sd: Uint8ClampedArray, so: number, sw: number, pre: Float32Array) {
+function premultiplyRow(sd: ColorData, so: number, sw: number, pre: Float32Array, max: number) {
   for (let i = 0; i < sw * 4; i += 4) {
     const a = sd[so + i + 3],
-      m = a / 255;
+      m = a / max;
     pre[i] = sd[so + i] * m;
     pre[i + 1] = sd[so + i + 1] * m;
     pre[i + 2] = sd[so + i + 2] * m;
@@ -128,9 +133,10 @@ function verticalRow(
   n: number,
   weights: Float32Array,
   q0: number,
-  od: Uint8ClampedArray,
+  od: ColorData,
   o: number,
   rowLen: number,
+  max: number,
 ) {
   for (let i = 0; i < rowLen; i += 4) {
     let r = 0,
@@ -145,25 +151,27 @@ function verticalRow(
       b += wt * ring[k + 2];
       a += wt * ring[k + 3];
     }
-    if (a < 0.01) {
+    if (a <= 0 || (max === 255 && a < 0.01)) {
       od[o + i] = od[o + i + 1] = od[o + i + 2] = od[o + i + 3] = 0;
       continue;
     }
-    const m = 255 / a;
-    od[o + i] = r * m;
-    od[o + i + 1] = g * m;
-    od[o + i + 2] = b * m;
-    od[o + i + 3] = a;
+    const m = max / a;
+    putSample(od, o + i, r * m);
+    putSample(od, o + i + 1, g * m);
+    putSample(od, o + i + 2, b * m);
+    putSample(od, o + i + 3, Math.min(a, max));
   }
 }
 
+export function resize(src: RGBA8, width: number, height: number, method?: ResizeMethod, progress?: Progress): RGBA8;
+export function resize(src: ColorPixels, width: number, height: number, method?: ResizeMethod, progress?: Progress): ColorPixels;
 export function resize(
-  src: RGBA8,
+  src: ColorPixels,
   width: number,
   height: number,
   method: ResizeMethod = 'bicubic',
   progress?: Progress,
-): RGBA8 {
+): ColorPixels {
   width = Math.max(1, Math.round(width));
   height = Math.max(1, Math.round(height));
   if (method === 'nearest') return resizeNearest(src, width, height);
@@ -178,7 +186,8 @@ export function resize(
   const ring = new Float32Array(ringN * rowLen),
     pre = new Float32Array(sw * 4),
     rows = new Int32Array(cy.stride);
-  const out = rgba8(width, height),
+  const depth = sampleDepth(sd), max = sampleMax(depth);
+  const out = { width, height, data: pixelBuffer(width * height * 4, depth) },
     od = out.data;
   let next = 0;
   for (let y = 0; y < height; y++) {
@@ -189,12 +198,12 @@ export function resize(
     const s0 = cy.start[y],
       n = cy.count[y];
     while (next < s0 + n) {
-      premultiplyRow(sd, next * sw * 4, sw, pre);
+      premultiplyRow(sd, next * sw * 4, sw, pre, max);
       horizontalRow(pre, cx, width, ring, (next % ringN) * rowLen);
       next++;
     }
     for (let t = 0; t < n; t++) rows[t] = ((s0 + t) % ringN) * rowLen;
-    verticalRow(ring, rows, n, cy.weights, y * cy.stride, od, y * rowLen, rowLen);
+    verticalRow(ring, rows, n, cy.weights, y * cy.stride, od, y * rowLen, rowLen, max);
   }
   progress?.report?.(1);
   if (method === 'preserve-details' && width * height > sw * sh) detailSharpen(out, 0.35);
@@ -203,9 +212,9 @@ export function resize(
 
 // Mild unsharp mask with a 3x3 alpha-weighted blur; restores some of the
 // micro-contrast that interpolation softens when enlarging.
-function detailSharpen(img: RGBA8, amount: number) {
+function detailSharpen(img: ColorPixels, amount: number) {
   const { width: w, height: h, data: d } = img;
-  const src = new Uint8ClampedArray(d);
+  const src = d.slice();
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const k = (y * w + x) * 4;
@@ -226,9 +235,9 @@ function detailSharpen(img: RGBA8, amount: number) {
           a += wt;
         }
       }
-      d[k] = src[k] + amount * (src[k] - r / a);
-      d[k + 1] = src[k + 1] + amount * (src[k + 1] - g / a);
-      d[k + 2] = src[k + 2] + amount * (src[k + 2] - b / a);
+      putSample(d, k, src[k] + amount * (src[k] - r / a));
+      putSample(d, k + 1, src[k + 1] + amount * (src[k + 1] - g / a));
+      putSample(d, k + 2, src[k + 2] + amount * (src[k + 2] - b / a));
     }
   }
 }

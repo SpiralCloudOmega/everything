@@ -2,6 +2,7 @@
 // and aspect presets of Generate Image. No DOM; runs in the worker and tests.
 import { resize } from '../../imaging/filters/resample';
 import type { RGBA8 } from '../../imaging/types';
+import { documentScale, fitsDocument } from '../../imaging/dimensions';
 
 export type FitMode = 'fill' | 'fit';
 
@@ -68,15 +69,15 @@ export function aspectSize(aspect: string, targetW: number, targetH: number): { 
 }
 
 // Upscale: document size limits.
-export const MAX_SIDE = 8192, MAX_PIXELS = 24_000_000;
+export { MAX_SIDE, MAX_PIXELS } from '../../imaging/dimensions';
 /** New size for a percentage, and whether it fits the document limits. */
 export function upscaleSize(w: number, h: number, percent: number) {
   const nw = Math.max(1, Math.round((w * percent) / 100)), nh = Math.max(1, Math.round((h * percent) / 100));
-  return { width: nw, height: nh, fits: nw <= MAX_SIDE && nh <= MAX_SIDE && nw * nh <= MAX_PIXELS };
+  return { width: nw, height: nh, fits: fitsDocument(nw, nh) };
 }
 /** Largest whole percentage that still fits the limits. */
 export function maxPercent(w: number, h: number) {
-  const f = Math.min(MAX_SIDE / w, MAX_SIDE / h, Math.sqrt(MAX_PIXELS / (w * h)));
+  const f = documentScale(w, h);
   let p = Math.floor(f * 100);
   while (p > 100 && !upscaleSize(w, h, p).fits) p--;
   return p;

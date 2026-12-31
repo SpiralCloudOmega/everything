@@ -1,10 +1,10 @@
 import { transformDab, type Affine } from '../imaging/symmetry';
-import type { IRect, Mask8 } from '../imaging/types';
+import { pixelBuffer, putSample, sampleMax, type IRect, type Mask8 } from '../imaging/types';
 import { blendColor, blendModeIndex, hash01, type BlendMode } from '../imaging/blend/modes';
 import {
   TILE,
+  byteToolMessage,
   computeBounds,
-  tileBytes,
   tileKey,
   unionRect,
   type TileData,
@@ -128,6 +128,8 @@ export class StrokeSession {
   private preview: TileGrid;
   private scratch = new Uint8ClampedArray(4);
   private scratch2 = new Uint8ClampedArray(4);
+  private blendResult: Uint8ClampedArray | Float64Array;
+  private max: number;
   private blendScratch = { b: [0, 0, 0], s: [0, 0, 0], out: [0, 0, 0] };
   private seed: number;
   // Pressure or jitter gives dabs of one stroke different opacities.
@@ -142,6 +144,9 @@ export class StrokeSession {
     this.channels = original.channels;
     if ((options.target.kind === 'mask') !== (this.channels === 1))
       throw new Error('The paint target does not match the tile format.');
+    if (original.depth && options.target.kind !== 'color') throw new Error(byteToolMessage);
+    this.max = sampleMax(original.depth);
+    this.blendResult = original.depth ? new Float64Array(3) : this.scratch;
     this.preview = { ...original, tiles: { ...original.tiles } };
     // The working tiles belong to no document until the stroke is committed:
     // tile cleanup run by another edit meanwhile must keep them. A stroke
@@ -268,8 +273,8 @@ export class StrokeSession {
     let w = this.working.get(key);
     if (!w) {
       const old = this.original.tiles[key];
-      const base = old ? this.store.get(old) : null;
-      const work = base ? new Uint8ClampedArray(base) : new Uint8ClampedArray(tileBytes(this.channels));
+      const base = old ? this.store.samples(old) : null;
+      const work = base ? base.slice() : pixelBuffer(TILE * TILE * this.channels, this.original.depth);
       if (!base && this.channels === 1 && this.original.fill) work.fill(this.original.fill);
       w = { id: this.store.add(work), base, work, cov: new Float32Array(TILE * TILE) };
       if (this.varyingOpacity) w.amount = new Float32Array(TILE * TILE);
@@ -315,6 +320,7 @@ export class StrokeSession {
     // Sample pixels per document pixel along both axes.
     const sampleScale = sample ? Math.max(sample.width, sample.height) / size : 0;
     const c = this.channels;
+    const max = this.max, scale = max / 255;
     const px = this.scratch,
       src = this.scratch2;
     if (target.kind === 'custom') target.dab?.(cx, cy, size, this.readLive);
@@ -435,6 +441,7 @@ export class StrokeSession {
               if (!t.source(x, y, src)) continue;
               sr = src[0]; sg = src[1]; sb = src[2]; sa = src[3] / 255;
             }
+            sr *= scale; sg *= scale; sb *= scale;
             // Behind paints only transparent pixels and Clear removes alpha:
             // neither can change a layer whose transparency is locked.
             if (t.preserveAlpha && (t.mode === 'behind' || t.mode === 'clear')) continue;
@@ -444,19 +451,19 @@ export class StrokeSession {
               if (t.preserveAlpha) {
                 // Locked transparency: only the color of the source returns.
                 if (!sa) continue;
-                w.work[i] = br + (sr - br) * r;
-                w.work[i + 1] = bg + (sg - bg) * r;
-                w.work[i + 2] = bb + (sb - bb) * r;
+                putSample(w.work, i, br + (sr - br) * r);
+                putSample(w.work, i + 1, bg + (sg - bg) * r);
+                putSample(w.work, i + 2, bb + (sb - bb) * r);
                 w.work[i + 3] = ba;
               } else {
-                const ba1 = ba / 255,
+                const ba1 = ba / max,
                   oa = ba1 + (sa - ba1) * r;
                 if (oa > 0) {
-                  w.work[i] = (br * ba1 * (1 - r) + sr * sa * r) / oa;
-                  w.work[i + 1] = (bg * ba1 * (1 - r) + sg * sa * r) / oa;
-                  w.work[i + 2] = (bb * ba1 * (1 - r) + sb * sa * r) / oa;
+                  putSample(w.work, i, (br * ba1 * (1 - r) + sr * sa * r) / oa);
+                  putSample(w.work, i + 1, (bg * ba1 * (1 - r) + sg * sa * r) / oa);
+                  putSample(w.work, i + 2, (bb * ba1 * (1 - r) + sb * sa * r) / oa);
                 }
-                w.work[i + 3] = oa * 255;
+                putSample(w.work, i + 3, oa * max);
               }
               changed = true;
               continue;
@@ -467,40 +474,41 @@ export class StrokeSession {
             if (!a) continue;
             if (t.erase || t.mode === 'clear') {
               w.work[i] = br; w.work[i + 1] = bg; w.work[i + 2] = bb;
-              w.work[i + 3] = ba * (1 - a);
+              putSample(w.work, i + 3, ba * (1 - a));
               changed = true;
               continue;
             }
-            const ba1 = ba / 255;
+            const ba1 = ba / max;
             let mr = sr, mg = sg, mb = sb;
             if (t.mode !== 'normal' && t.mode !== 'behind' && t.mode !== 'dissolve' && ba) {
-              blendInto(t.mode, br, bg, bb, sr, sg, sb, px, this.blendScratch);
+              const result = this.blendResult;
+              blendInto(t.mode, br, bg, bb, sr, sg, sb, result, this.blendScratch, max);
               // The blended color applies where the backdrop exists.
-              mr = sr + (px[0] - sr) * ba1;
-              mg = sg + (px[1] - sg) * ba1;
-              mb = sb + (px[2] - sb) * ba1;
+              mr = sr + (result[0] - sr) * ba1;
+              mg = sg + (result[1] - sg) * ba1;
+              mb = sb + (result[2] - sb) * ba1;
             }
             if (t.preserveAlpha) {
-              w.work[i] = br + (mr - br) * a;
-              w.work[i + 1] = bg + (mg - bg) * a;
-              w.work[i + 2] = bb + (mb - bb) * a;
+              putSample(w.work, i, br + (mr - br) * a);
+              putSample(w.work, i + 1, bg + (mg - bg) * a);
+              putSample(w.work, i + 2, bb + (mb - bb) * a);
               w.work[i + 3] = ba;
             } else if (t.mode === 'behind') {
               const oa = ba1 + a * (1 - ba1);
               if (oa > 0) {
-                w.work[i] = (br * ba1 + sr * a * (1 - ba1)) / oa;
-                w.work[i + 1] = (bg * ba1 + sg * a * (1 - ba1)) / oa;
-                w.work[i + 2] = (bb * ba1 + sb * a * (1 - ba1)) / oa;
+                putSample(w.work, i, (br * ba1 + sr * a * (1 - ba1)) / oa);
+                putSample(w.work, i + 1, (bg * ba1 + sg * a * (1 - ba1)) / oa);
+                putSample(w.work, i + 2, (bb * ba1 + sb * a * (1 - ba1)) / oa);
               }
-              w.work[i + 3] = oa * 255;
+              putSample(w.work, i + 3, oa * max);
             } else {
               const oa = a + ba1 * (1 - a);
               if (oa > 0) {
-                w.work[i] = (mr * a + br * ba1 * (1 - a)) / oa;
-                w.work[i + 1] = (mg * a + bg * ba1 * (1 - a)) / oa;
-                w.work[i + 2] = (mb * a + bb * ba1 * (1 - a)) / oa;
+                putSample(w.work, i, (mr * a + br * ba1 * (1 - a)) / oa);
+                putSample(w.work, i + 1, (mg * a + bg * ba1 * (1 - a)) / oa);
+                putSample(w.work, i + 2, (mb * a + bb * ba1 * (1 - a)) / oa);
               }
-              w.work[i + 3] = oa * 255;
+              putSample(w.work, i + 3, oa * max);
             }
             changed = true;
           }
@@ -514,7 +522,7 @@ export class StrokeSession {
   }
   // The last tile `readLive` looked up (neighbouring reads mostly share it).
   private liveKey = '';
-  private liveTile: Uint8ClampedArray | null = null;
+  private liveTile: TileData | null = null;
   private liveTx = NaN;
   private liveTy = NaN;
   private readLive: LiveReader = (x, y, out) => {
@@ -583,7 +591,7 @@ export class StrokeSession {
 }
 
 // Blend formulas come from the layer blend reference (imaging/blend), so
-// brush modes match layer modes exactly. Channels are 0..255 here.
+// brush modes match layer modes exactly. Channels use the target's scale.
 function blendInto(
   mode: Exclude<PaintMode, 'behind' | 'clear'>,
   br: number,
@@ -592,16 +600,17 @@ function blendInto(
   sr: number,
   sg: number,
   sb: number,
-  out: Uint8ClampedArray,
+  out: Uint8ClampedArray | Float64Array,
   scratch: { b: number[]; s: number[]; out: number[] },
+  max: number,
 ) {
   const { b, s, out: o } = scratch;
-  b[0] = br / 255; b[1] = bg / 255; b[2] = bb / 255;
-  s[0] = sr / 255; s[1] = sg / 255; s[2] = sb / 255;
+  b[0] = br / max; b[1] = bg / max; b[2] = bb / max;
+  s[0] = sr / max; s[1] = sg / max; s[2] = sb / max;
   blendColor(blendModeIndex(mode), b, s, o);
-  out[0] = o[0] * 255;
-  out[1] = o[1] * 255;
-  out[2] = o[2] * 255;
+  out[0] = o[0] * max;
+  out[1] = o[1] * max;
+  out[2] = o[2] * max;
 }
 /** Positions where a dab of radius `r` at (x, y) touches a width×height tile,
  * repeating the tile in every direction. */

@@ -90,13 +90,28 @@ Grayscale, and Indexed requires RGB, Grayscale or Duotone. Mode conversions need
 
 ## Bit depth
 
-Imported 16-bit and 32-bit documents keep their high-depth sources, and the
-renderer composites them in float. **8 Bits/Channel** renders each pixel,
+Choose RGB Color and 8, 16 or 32 bits per channel in **File → New**. A
+16-bit PNG or a 16-bit or floating-point TIFF opens as editable tiles.
+Rasterizing an imported high-depth PSD layer also keeps the document depth.
+Tiles store unsigned 16-bit codes or straight 32-bit float samples; float RGB
+can be negative or brighter than white. The renderer composites in float.
+
+Brush, Pencil, Eraser, solid fills, the Paint Bucket, transforms, merges and
+the adjustments available as adjustment layers (except layer-only Relight)
+work at the document depth. Color adjustments can still have a bounded
+output range. Masks and selections store 8-bit coverage. Byte-only tools,
+including Live Filters and some retouch brushes, ask for conversion instead
+of silently reducing precision. New high-depth `.photo` tile packs require
+a version of Photo Studio that supports them. Older byte projects still open.
+Use `.photo` or a compatible layered PSD to retain floating-point values;
+flat PNG/TIFF export supports up to 16 bits per channel.
+
+**Image → Mode → 8 Bits/Channel** renders each pixel,
 image and legacy paint layer at document size and stores the result in 8-bit
 tiles. Text, shapes, fills, adjustments and groups stay editable. Untagged
 32-bit documents are linear, so their values are encoded to sRGB. Values
-brighter than white are clipped, and a message says so. Converting to 16 or
-32 bits is refused with a message, because pixel layers store 8-bit tiles.
+brighter than white are clipped, and a message says so. Converting an
+existing document to 16 or 32 bits is not supported.
 
 ## Soft proofing and gamut warning
 

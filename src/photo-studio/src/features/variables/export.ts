@@ -4,7 +4,6 @@
 
 import type { Editor } from '../../editor';
 import { escapeXML } from '../../model/assets';
-import { gridDocBounds, readRGBA } from '../../model/tiles';
 import { outputName, variablesOf, type DataSet } from '../../model/variables';
 import type { PhotoDocument } from '../../model/document';
 import { serialize } from '../../model/serialization';
@@ -141,13 +140,7 @@ async function psdBytes(e: Editor, doc: PhotoDocument, renderer: Renderer): Prom
       await renderer.render(s, e.assets);
       return renderer.rawPixels();
     },
-    async (l) => {
-      if (l.kind !== 'pixel' || !l.pixels) return renderer.rawSourcePixels(l, e.assets);
-      const b = gridDocBounds(l.pixels)!;
-      const px = readRGBA(e.assets.tiles, l.pixels, b).data;
-      const data = depth === 16 ? Uint16Array.from(px, (x) => x * 257) : depth === 32 ? Float32Array.from(px, (x) => x / 255) : new Uint8Array(px.buffer, px.byteOffset, px.length);
-      return { width: b.width, height: b.height, data };
-    },
+    (l) => renderer.rawSourcePixels(l, e.assets, depth),
     (id) => e.assets.blob(id),
     (l) => maskGridPlane(e, l),
   );

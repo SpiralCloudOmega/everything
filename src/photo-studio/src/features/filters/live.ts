@@ -6,7 +6,7 @@ import type { Editor } from '../../editor';
 import { findLayer, type Layer, type LiveFilter } from '../../model/document';
 import { syncPixelTransform } from '../../model/pixel-layer';
 import { selectionBounds, selectionGrid } from '../../model/selection';
-import type { TileGrid } from '../../model/tiles';
+import { byteToolMessage, type TileGrid } from '../../model/tiles';
 import { rasterizeLayer, hexRgb } from '../pixels';
 import { filterOp, isStackOp, normalizeFor } from './catalog';
 import { Lane, isCancel, registerSource, releaseSource } from './client';
@@ -92,6 +92,10 @@ export async function convertForLiveFilters(e: Editor) {
   }
   if (l.kind === 'group' || l.kind === 'adjustment') {
     e.message('Groups and adjustment layers cannot hold Live Filters.');
+    return;
+  }
+  if (l.pixels?.depth || (l.kind !== 'pixel' && (e.doc.bitsPerChannel ?? 8) > 8)) {
+    e.message(byteToolMessage);
     return;
   }
   if (l.kind !== 'pixel') {

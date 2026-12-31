@@ -75,4 +75,14 @@ describe('tile pack limits', () => {
     await expect(unpackGrid(new TileStore(), new Blob([deflateSync(huge)]))).rejects.toThrow('Invalid pixel tile pack length.');
     await expect(unpackGrid(new TileStore(), new Blob([new Uint8Array([1, 2, 3])]))).rejects.toThrow('Invalid pixel tile pack.');
   });
+  it('rejects invalid deep tile formats and out-of-range float coverage before installing any tiles', async () => {
+    const store = new TileStore();
+    const header = { v: 2, channels: 4, depth: 32, x: 0, y: 0, keys: ['0,0'] };
+    const bytes = new Uint8Array(256 * 256 * 16);
+    new DataView(bytes.buffer).setFloat32(12, 1.25, true);
+    await expect(unpackGrid(store, pack(header, bytes))).rejects.toThrow('floating-point raster sample');
+    await expect(unpackGrid(store, pack({ ...header, channels: 1 }, bytes))).rejects.toThrow('Invalid pixel tile pack.');
+    await expect(unpackGrid(store, pack({ ...header, depth: 64 }, bytes))).rejects.toThrow('Invalid pixel tile pack.');
+    expect(store.size).toBe(0);
+  });
 });
